@@ -129,6 +129,7 @@ function ensureStyle(): void {
   const s = document.createElement('style');
   s.textContent = `
 .card-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; width: 100%; }
+.card-wrap > .table-box { flex: 1 1 0; height: auto; min-height: 0; }
 .card-bar { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
   background: linear-gradient(rgba(4,24,15,.0), rgba(4,24,15,.85) 30%); min-height: 54px; }
 .card-bar-row { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }

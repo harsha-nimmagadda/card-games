@@ -127,9 +127,13 @@ export class App {
         h(
           'div',
           { class: 'menu' },
-          big('Play vs computer', 'You against bots', () => this.localSetup(game, 'bots'), 'primary'),
-          big('Pass & play', `${game.minPlayers}–${game.maxPlayers} players on this device`, () => this.localSetup(game, 'pass')),
-          big('Play online', 'Host a room and invite friends', () => void this.hostOnline(game)),
+          ...(game.maxPlayers === 1
+            ? [big('Play', 'Solo game', () => this.startLocal(game, [{ name: displayName(this.prefs), kind: 'human' }]), 'primary')]
+            : [
+                big('Play vs computer', 'You against bots', () => this.localSetup(game, 'bots'), 'primary'),
+                big('Pass & play', `${Math.max(2, game.minPlayers)}–${game.maxPlayers} players on this device`, () => this.localSetup(game, 'pass')),
+                big('Play online', 'Host a room and invite friends', () => void this.hostOnline(game)),
+              ]),
         ),
       ),
     );
