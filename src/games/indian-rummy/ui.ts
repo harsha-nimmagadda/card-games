@@ -333,10 +333,20 @@ export function createUI(ctx: UICtx<IRAction, IRSettings>): GameUI<IRView> {
     });
   };
 
-  const drawCenterPiles = (g: CanvasRenderingContext2D, v: IRView, w: number, h: number) => {
+  /** Centre piles geometry. On tall portrait canvases the piles sit higher so the hand gets two roomy rows. */
+  const isPortrait = (w: number, h: number) => h > w * 1.2;
+  const pilesGeom = (w: number, h: number) => {
     const cw = Math.round(Math.max(42, Math.min(76, Math.min(w / 6.8, h / 5.4))));
     const ch = cw * CARD_RATIO;
-    const cy = Math.round(h * (w < 560 ? 0.43 : 0.42));
+    const cy = Math.round(h * (isPortrait(w, h) ? 0.375 : w < 560 ? 0.43 : 0.42));
+    const pillSize = Math.max(11, Math.round(cw * 0.19));
+    const infoY = cy + ch / 2 + pillSize * 1.6 + 18;
+    const hintSize = Math.max(12, Math.round(cw * 0.21));
+    return { cw, ch, cy, pillSize, infoY, bottom: infoY + hintSize * 0.5 + 6 };
+  };
+
+  const drawCenterPiles = (g: CanvasRenderingContext2D, v: IRView, w: number, h: number) => {
+    const { cw, ch, cy, pillSize, infoY } = pilesGeom(w, h);
     const spacing = cw + Math.max(14, Math.round(cw * 0.28));
 
     const wildX = w / 2 - spacing;
@@ -347,8 +357,6 @@ export function createUI(ctx: UICtx<IRAction, IRSettings>): GameUI<IRView> {
     openPos = { x: openX, y: cy, angle: 0, w: cw };
     deckRect = { x: deckX - cw / 2 - 4, y: cy - ch / 2 - 4, w: cw + 8, h: ch + 8 };
     openRect = { x: openX - cw / 2 - 4, y: cy - ch / 2 - 4, w: cw + 8, h: ch + 8 };
-
-    const pillSize = Math.max(11, Math.round(cw * 0.19));
 
     // Wild Joker (cut card).
     drawCardWithBadge(g, v.wildCard, wildX, cy, cw, v.wildRank, { angle: -0.06 });
@@ -390,7 +398,6 @@ export function createUI(ctx: UICtx<IRAction, IRSettings>): GameUI<IRView> {
     pill(g, `Open (${v.openCount})`, openX, cy + ch / 2 + 4, { size: pillSize, top: true });
 
     // Prompt / info line under piles.
-    const infoY = cy + ch / 2 + pillSize * 1.6 + 18;
     const hintText =
       canAct && v.phase === 'play'
         ? !v.drawn
@@ -419,7 +426,15 @@ export function createUI(ctx: UICtx<IRAction, IRSettings>): GameUI<IRView> {
     const availW = Math.max(200, w - 16);
 
     // Compute card width & spacing to fit cleanly in 1 row (or 2 rows if many split groups on narrow phones).
+    // Tall portrait canvases prefer two rows with bigger cards, sized to the space below the centre piles.
+    const portrait = isPortrait(w, h);
+    const plateScale = Math.max(0.85, Math.min(1, w / 420));
+    const plateH = 40 * plateScale;
+    const wantTwo = portrait && groups.length >= 2 && totalCards >= 7;
+    const vSpace = h - pilesGeom(w, h).bottom;
+    const vCap = (rc: number) => Math.floor((vSpace - (bottomPad + labelH + (rc - 1) * 32 + 4 + plateH + 4)) / (CARD_RATIO * rc + 0.26));
     let cw = Math.round(Math.max(40, Math.min(82, Math.min(w / 8.5, h / 5.2))));
+    if (portrait) cw = Math.max(40, Math.min(82, vCap(wantTwo ? 2 : 1)));
     let step = Math.round(cw * 0.44);
     let groupGap = Math.max(8, Math.round(cw * 0.24));
 
@@ -443,18 +458,21 @@ export function createUI(ctx: UICtx<IRAction, IRSettings>): GameUI<IRView> {
 
     let rows: { row: CardItem[][]; groupIndices: number[]; cw: number; step: number; gap: number }[] = [];
     const oneFit = totalCards > 0 ? fitRow(groups) : { cw, step, gap: groupGap };
-    if (oneFit || groups.length <= 1) {
+    if (!wantTwo && (oneFit || groups.length <= 1)) {
       const f = oneFit ?? { cw: 34, step: 11, gap: 6 };
       rows = [{ row: groups, groupIndices: groups.map((_, i) => i), ...f }];
     } else {
-      // Split into 2 balanced rows.
+      // Split into 2 rows: balanced by card count; in portrait pick the split that allows the biggest cards.
       let bestSplit = Math.ceil(groups.length / 2);
       let bestDiff = Infinity;
+      let bestFit = -1;
       let running = 0;
       for (let i = 0; i < groups.length - 1; i++) {
         running += groups[i]!.length;
         const diff = Math.abs(running - totalCards / 2);
-        if (diff < bestDiff) {
+        const fit = wantTwo ? Math.min(fitRow(groups.slice(0, i + 1))?.cw ?? 0, fitRow(groups.slice(i + 1))?.cw ?? 0) : 0;
+        if (fit > bestFit || (fit === bestFit && diff < bestDiff)) {
+          bestFit = fit;
           bestDiff = diff;
           bestSplit = i + 1;
         }
@@ -485,7 +503,7 @@ export function createUI(ctx: UICtx<IRAction, IRSettings>): GameUI<IRView> {
 
     // My seat plate above my hand.
     const topHandCy = baseCy - (rows.length - 1) * rowSpacing;
-    const plateY = topHandCy - ch / 2 - 28;
+    const plateY = wantTwo ? topHandCy - ch / 2 - Math.round(bottomCw * 0.26) - 4 - plateH / 2 : topHandCy - ch / 2 - 28;
     const timerFrac =
       v.turnLimitSec > 0 && v.phase === 'play' && v.turn === me
         ? Math.max(0, 1 - (now - turnStartPerf) / (v.turnLimitSec * 1000))
@@ -508,7 +526,7 @@ export function createUI(ctx: UICtx<IRAction, IRSettings>): GameUI<IRView> {
       },
       w / 2,
       plateY,
-      Math.max(0.85, Math.min(1, w / 420)),
+      plateScale,
     );
 
     const origin = v.last?.seat === me && v.last.kind === 'drawOpen' ? openPos : deckPos;
