@@ -429,9 +429,10 @@ describe('crazy eights bots', () => {
     r.stop();
   });
 
-  it('hard bot beats easy bot significantly over 80 games', async () => {
+  it('hard bot beats easy bot significantly over 200 games', async () => {
     let hardWins = 0;
-    for (let g = 0; g < 80; g++) {
+    const G = 200; // measured: hard wins ~66% heads-up
+    for (let g = 0; g < G; g++) {
       const ps: PlayerInfo[] = [
         { seat: 0, name: 'Hard', kind: 'bot', botLevel: 'hard' },
         { seat: 1, name: 'Easy', kind: 'bot', botLevel: 'easy' },
@@ -442,6 +443,6 @@ describe('crazy eights bots', () => {
       if (r.summary().outcome!.winners.includes(0)) hardWins++;
       r.stop();
     }
-    expect(hardWins).toBeGreaterThanOrEqual(46);
+    expect(hardWins).toBeGreaterThanOrEqual(112);
   });
 });
