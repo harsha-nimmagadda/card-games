@@ -7,7 +7,7 @@ import { Motion } from '../../cards/anim';
 import { seatColor } from '../../cards/colors';
 import { CardTable } from '../../cards/controls';
 import { cardLabel, sortHand, type Card } from '../../cards/deck';
-import { cardWidth, fan, hitCard, inRect, type Placed, type Pt } from '../../cards/layout';
+import { fan, hitCard, inRect, type Placed, type Pt } from '../../cards/layout';
 import { CARD_RATIO, CREAM, drawCard, drawSeatPlate, feltText, GOLD, pill, roundRect, UI_FONT } from '../../cards/render';
 import type { GameUI, Seat, UICtx } from '../types';
 import { legalCards, teamOf, type SpadesAction, type SpadesSettings, type SpadesView, type TeamHandBreakdown } from './engine';
@@ -56,6 +56,68 @@ function trickSlot(relSeat: number, cx: number, cy: number, cw: number): Placed 
       return { x: cx, y: cy - dy, angle: 0, w: cw };
     default:
       return { x: cx + dx, y: cy, angle: 0, w: cw };
+  }
+}
+
+export interface SpadesLayout {
+  cw: number;
+  small: number;
+  tcw: number;
+  plateScale: number;
+  ph: number;
+  handY: number;
+  handTop: number;
+  myPlateY: number;
+  statusY: number;
+  topFanY: number;
+  topPlateY: number;
+  midTop: number;
+  midBot: number;
+  cy: number;
+  sideX: number;
+  sideBlockH: number;
+}
+
+/** Zoned vertical layout: header + partner on top, trick in the middle, status line, my plate, my hand at the bottom. */
+export function spadesLayout(w: number, h: number): SpadesLayout {
+  const plateScale = Math.max(0.88, Math.min(1, w / 430));
+  const ph = Math.ceil(40 * plateScale);
+  const headerH = 46;
+  let cw = Math.round(Math.max(40, Math.min(92, Math.min((w - 16) / 5.6, h / 6.2))));
+  for (;;) {
+    const ch = cw * CARD_RATIO;
+    const small = Math.round(cw * 0.42);
+    const sh = small * CARD_RATIO;
+    const handY = h - 6 - ch / 2 - cw * 0.34;
+    const handTop = handY - ch / 2 - cw * 0.28;
+    const myPlateY = handTop - 6 - ph / 2;
+    const statusY = myPlateY - ph / 2 - 12;
+    const topFanY = headerH + 2 + sh / 2;
+    const topPlateY = topFanY + sh / 2 + 4 + ph / 2;
+    const midTop = topPlateY + ph / 2 + 6;
+    const midBot = statusY - 10;
+    const tcw = Math.max(36, Math.min(Math.round(cw * 0.8), Math.floor((midBot - midTop) / 2.7)));
+    if (cw <= 36 || midBot - midTop >= cw * 2.1) {
+      return {
+        cw,
+        small,
+        tcw,
+        plateScale,
+        ph,
+        handY,
+        handTop,
+        myPlateY,
+        statusY,
+        topFanY,
+        topPlateY,
+        midTop,
+        midBot,
+        cy: (midTop + midBot) / 2,
+        sideX: Math.max(60, Math.min(w * 0.16, 115)),
+        sideBlockH: sh + 4 + ph,
+      };
+    }
+    cw -= 2;
   }
 }
 
@@ -207,25 +269,15 @@ export function createUI(ctx: UICtx<SpadesAction, SpadesSettings>): GameUI<Spade
     const myTeam = teamOf(me);
     const oppTeam: 0 | 1 = myTeam === 0 ? 1 : 0;
 
-    const cw = cardWidth(w, h);
-    const small = Math.round(cw * 0.46);
-    const plateScale = Math.max(0.88, Math.min(1, w / 430));
-    const tcw = Math.max(40, Math.round(cw * 0.88));
+    const L = spadesLayout(w, h);
+    const { cw, small, plateScale, tcw, handY, myPlateY, topFanY, topPlateY, cy } = L;
 
-    // Hand placement at bottom, safely above action bar
-    const handY = h - (cw * CARD_RATIO) / 2 - cw * 0.34 - 8;
-    const myPlateY = handY - (cw * CARD_RATIO) / 2 - 28;
-    const topFanY = 66;
-    const topPlateY = topFanY + (small * CARD_RATIO) / 2 + 16;
-    const cy = Math.round((topPlateY + myPlateY) * 0.5);
-
-    // Custom responsive seat positions so nothing collides at 360px
     const spots: (Pt & { side: 'bottom' | 'left' | 'top' | 'right' })[] = Array.from({ length: 4 }, (_, s) => {
       const k = (s - me + 4) % 4;
       if (k === 0) return { x: w / 2, y: myPlateY, side: 'bottom' };
-      if (k === 1) return { x: Math.max(58, Math.min(w * 0.16, 115)), y: cy, side: 'left' };
+      if (k === 1) return { x: L.sideX, y: cy, side: 'left' };
       if (k === 2) return { x: w / 2, y: topPlateY, side: 'top' };
-      return { x: w - Math.max(58, Math.min(w * 0.16, 115)), y: cy, side: 'right' };
+      return { x: w - L.sideX, y: cy, side: 'right' };
     });
 
     // Top Scoreboard Pill
@@ -255,7 +307,8 @@ export function createUI(ctx: UICtx<SpadesAction, SpadesSettings>): GameUI<Spade
       const sp = spots[s]!;
       const hand = v.hands[s]!;
       const count = typeof hand === 'number' ? hand : hand.length;
-      const fanY = sp.side === 'top' ? topFanY : sp.y - (small * CARD_RATIO) / 2 - 18;
+      const sideTop = cy - L.sideBlockH / 2;
+      const fanY = sp.side === 'top' ? topFanY : sideTop + (small * CARD_RATIO) / 2;
       const maxFanW = sp.side === 'top' ? Math.min(w * 0.42, 180) : Math.min(w * 0.22, 100);
       const places = fan(count, sp.x, fanY, small, maxFanW);
       places.forEach((p, i) => {
@@ -268,7 +321,7 @@ export function createUI(ctx: UICtx<SpadesAction, SpadesSettings>): GameUI<Spade
       const bid = v.bids[s];
       const bidTxt = bid === null ? (v.phase === 'bid' && v.turn === s ? 'Bidding…' : '—') : bid === 0 ? 'Nil' : String(bid);
       const sub = v.phase === 'bid' ? (bid === null ? bidTxt : `Bid ${bidTxt}`) : `Bid ${bidTxt} · Won ${v.tricksWon[s]}`;
-      const plateY = sp.side === 'top' ? topPlateY : sp.y + 12;
+      const plateY = sp.side === 'top' ? topPlateY : sideTop + L.sideBlockH - L.ph / 2;
       const sz = drawSeatPlate(
         g,
         {
@@ -312,11 +365,11 @@ export function createUI(ctx: UICtx<SpadesAction, SpadesSettings>): GameUI<Spade
           alpha: 1 - 0.55 * easeSweep,
         });
       }
-      if (v.phase === 'trickDone' && v.trickWinner !== null) {
-        feltText(g, `${v.names[v.trickWinner]} wins the trick`, w / 2, cy + tcw * 1.32, { size: 12.5, color: GOLD, weight: 700 });
-      }
+    }
+    if (v.phase === 'trickDone' && v.trickWinner !== null) {
+      feltText(g, `${v.names[v.trickWinner]} wins the trick`, w / 2, L.statusY, { size: 12.5, color: GOLD, weight: 700 });
     } else if (v.phase === 'bid') {
-      feltText(g, v.turn === me && canAct ? 'Choose your bid below' : `Waiting for ${v.names[v.turn]} to bid…`, w / 2, cy, {
+      feltText(g, v.turn === me && canAct ? 'Choose your bid below' : `Waiting for ${v.names[v.turn]} to bid…`, w / 2, L.statusY, {
         size: 13,
         color: v.turn === me && canAct ? GOLD : CREAM,
       });
@@ -326,7 +379,7 @@ export function createUI(ctx: UICtx<SpadesAction, SpadesSettings>): GameUI<Spade
     const mine = v.hands[me];
     const hand = Array.isArray(mine) ? sortHand(mine, { aceHigh: true, bySuit: true }) : [];
     const legal = v.phase === 'play' && canAct ? new Set(legalCards(hand, v.trick, v.spadesBroken)) : null;
-    const places = fan(hand.length, w / 2, handY, cw, w - 20, { arc: 0.55 });
+    const places = fan(hand.length, w / 2, handY, cw, w - 16 - cw * 0.14, { arc: 0.55 });
     handHits = [];
     places.forEach((p, i) => {
       const c = hand[i]!;
@@ -366,7 +419,7 @@ export function createUI(ctx: UICtx<SpadesAction, SpadesSettings>): GameUI<Spade
 
     if (v.phase === 'play' && canAct) {
       const hint = selectedCard ? `Tap ${cardLabel(selectedCard)} again to play` : 'Tap a highlighted card to play';
-      feltText(g, hint, w / 2, myPlateY - 28, { size: 12, color: GOLD });
+      feltText(g, hint, w / 2, L.statusY, { size: 12, color: GOLD });
     }
 
     if (v.phase === 'handOver') {
