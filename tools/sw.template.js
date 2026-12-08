@@ -1,6 +1,6 @@
-// Notebook Games service worker (template). The build plugin in tools/swPlugin.ts fills in PRECACHE and CACHE.
+// Card Games service worker (template). The build plugin in tools/swPlugin.ts fills in PRECACHE and CACHE.
 // Everything is precached on install, so the game starts offline right after the first visit.
-const CACHE = /*CACHE*/ 'nb-dev';
+const CACHE = /*CACHE*/ 'cg-dev';
 const PRECACHE = /*PRECACHE*/ [];
 
 self.addEventListener('install', (event) => {

@@ -196,7 +196,7 @@ export class MatchScreen {
     this.curtain.hidden = false;
     const btn = h('button', {
       class: 'btn big primary',
-      text: `I'm ${p.name}, show my page`,
+      text: `I'm ${p.name}, show my hand`,
       attrs: { type: 'button' },
       on: {
         click: () => {

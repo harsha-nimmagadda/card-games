@@ -87,7 +87,7 @@ export class App {
     const screen = h(
       'div',
       { class: 'screen home' },
-      h('header', { class: 'home-head' }, h('h1', { class: 'logo', text: 'Notebook Games' }), h('p', { class: 'tagline', text: 'The games from the back of your class notebook. Play bots, pass the notebook around, or go online with friends.' })),
+      h('header', { class: 'home-head' }, h('h1', { class: 'logo', text: 'Card Games' }), h('p', { class: 'tagline', text: 'Poker, Rummy, Teen Patti and more. Play bots, pass and play, or online with friends.' })),
       h('div', { class: 'home-row' }, this.nameField(), h('button', { class: 'btn primary', text: 'Join a friend', attrs: { type: 'button' }, on: { click: () => this.joinDialog() } })),
       h('div', { class: 'shelf' }, ...cards),
       h('div', { class: 'home-row' }, mute, install),

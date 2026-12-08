@@ -1,10 +1,28 @@
-/** Shared pen-and-paper sounds built from the synth. Mute state is saved. */
+/** Shared card-table sounds built from the synth. Mute state is saved. */
 import { Synth } from '../audio/synth';
 import { readStore, writeStore } from '../ui/storage';
 
-export type SfxName = 'pen' | 'scribble' | 'claim' | 'turn' | 'tick' | 'error' | 'hit' | 'miss' | 'win' | 'lose' | 'click' | 'start';
+export type SfxName =
+  | 'pen'
+  | 'scribble'
+  | 'claim'
+  | 'turn'
+  | 'tick'
+  | 'error'
+  | 'hit'
+  | 'miss'
+  | 'win'
+  | 'lose'
+  | 'click'
+  | 'start'
+  | 'deal'
+  | 'flip'
+  | 'shuffle'
+  | 'chip'
+  | 'chips'
+  | 'knock';
 
-const MUTE_KEY = 'nb.muted';
+const MUTE_KEY = 'cg.muted';
 
 export class Sfx {
   readonly synth = new Synth();
@@ -30,6 +48,36 @@ export class Sfx {
         return;
       case 'scribble':
         for (let i = 0; i < 4; i++) s.noise({ dur: 0.05, gain: 0.08, freq: 2600 + i * 300, to: 1800, q: 1, at: i * 0.06 });
+        return;
+      case 'deal': // short crisp card snap
+        s.noise({ dur: 0.04, gain: 0.16, freq: 4500, to: 3200, q: 1.4 });
+        return;
+      case 'flip': // two quick snaps
+        s.noise({ dur: 0.035, gain: 0.13, freq: 3800, to: 2800, q: 1.3 });
+        s.noise({ dur: 0.04, gain: 0.15, freq: 4600, to: 3200, q: 1.4, at: 0.05 });
+        return;
+      case 'shuffle': // riffle: ~12 tiny noise ticks over 0.45 s
+        for (let i = 0; i < 12; i++) {
+          s.noise({ dur: 0.022, gain: 0.09 + (i % 3) * 0.015, freq: 3400 + (i % 4) * 350, to: 2400, q: 1.8, at: i * 0.038 });
+        }
+        return;
+      case 'chip': // clay chip clack
+        s.tone({ freq: 2250, to: 1950, dur: 0.045, type: 'triangle', gain: 0.14, attack: 0.002 });
+        s.tone({ freq: 1800, to: 1550, dur: 0.05, type: 'triangle', gain: 0.11, at: 0.012, attack: 0.002 });
+        s.noise({ dur: 0.025, gain: 0.08, freq: 3600, to: 2600, q: 2 });
+        return;
+      case 'chips': // several chip clacks over 0.25 s
+        for (let i = 0; i < 5; i++) {
+          const at = i * 0.05;
+          const f = 2100 + (i % 3) * 180;
+          s.tone({ freq: f, to: f - 250, dur: 0.04, type: 'triangle', gain: 0.11, at, attack: 0.002 });
+          s.tone({ freq: f - 420, dur: 0.042, type: 'triangle', gain: 0.08, at: at + 0.01, attack: 0.002 });
+          s.noise({ dur: 0.02, gain: 0.06, freq: 3500, q: 2, at });
+        }
+        return;
+      case 'knock': // low woody tap
+        s.tone({ freq: 210, to: 95, dur: 0.075, type: 'triangle', gain: 0.22, attack: 0.002 });
+        s.noise({ dur: 0.035, gain: 0.1, freq: 700, to: 350, q: 1.5 });
         return;
       case 'claim':
         s.tone({ freq: 660, to: 880, dur: 0.12, type: 'triangle', gain: 0.18 });
