@@ -418,7 +418,7 @@ describe('texas holdem bots & MatchRunner', () => {
 
   it('hard bot beats easy bot over matches', async () => {
     let hardWins = 0;
-    const matches = 12;
+    const matches = 40; // hard wins ~84%
     for (let g = 0; g < matches; g++) {
       const ps: PlayerInfo[] = [
         { seat: 0, name: 'Hard', kind: 'bot', botLevel: 'hard' },
@@ -435,6 +435,6 @@ describe('texas holdem bots & MatchRunner', () => {
       if (st.stacks[0]! > st.stacks[1]!) hardWins++;
       r.stop();
     }
-    expect(hardWins).toBeGreaterThanOrEqual(8);
+    expect(hardWins).toBeGreaterThanOrEqual(26);
   });
 });

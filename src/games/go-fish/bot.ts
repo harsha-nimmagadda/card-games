@@ -1,4 +1,4 @@
-/** Go Fish bots. easy: random asks. normal: asks for its biggest group. hard: uses what others have asked for. */
+/** Go Fish bots. easy: random asks. normal: asks for ranks others have revealed, else its biggest group. hard: also remembers its failed asks and targets the biggest hand. */
 import type { BotLevel, Rng, Seat } from '../types';
 import type { GFAction, GFState } from './engine';
 
@@ -14,7 +14,7 @@ export function botMove(s: GFState, seat: Seat, level: BotLevel, rng: Rng): GFAc
 
   if (level === 'easy') return { t: 'ask', target: any(targets), rank: any(ranks) };
 
-  if (level === 'hard') {
+  {
     // A rank someone publicly holds and we hold too: ask them for it (biggest payoff first).
     const sure: { t: Seat; r: string; k: number }[] = [];
     for (const t of targets) for (const r of s.known[t]!) if (count.has(r)) sure.push({ t, r, k: count.get(r)! });
@@ -23,8 +23,7 @@ export function botMove(s: GFState, seat: Seat, level: BotLevel, rng: Rng): GFAc
       return { t: 'ask', target: sure[0]!.t, rank: sure[0]!.r };
     }
   }
-  // Biggest group; ties broken randomly. Hard avoids ranks it already asked for (others know it has them, and the
-  // asked player had none), normal does not remember.
+  // Biggest group first (closest to a book). Hard also avoids ranks it already asked for without luck.
   let best = ranks.slice().sort((a, b) => count.get(b)! - count.get(a)! || rng.next() - 0.5);
   if (level === 'hard') {
     const fresh = best.filter((r) => !s.known[seat]!.includes(r));
