@@ -5,10 +5,10 @@ import { keysFor, Motion } from '../../cards/anim';
 import { seatColor } from '../../cards/colors';
 import { CardTable } from '../../cards/controls';
 import { RANKS, sortHand, type Card } from '../../cards/deck';
-import { cardWidth, fan, hitCard, row, seatSpots, type Placed, type Pt } from '../../cards/layout';
+import { fan, hitCard, type Placed, type Pt } from '../../cards/layout';
 import { CARD_RATIO, CREAM, drawCard, drawSeatPlate, drawSlot, feltText, GOLD, pill, roundRect, UI_FONT } from '../../cards/render';
 import type { GameUI, Seat, UICtx } from '../types';
-import { ordinal, rankWord, type BluffAction, type BluffSettings, type BluffView } from './engine';
+import { ordinal, rankWord, type BluffAction, type BluffReveal, type BluffSettings, type BluffView } from './engine';
 
 const RANK_LABELS: { r: string; label: string }[] = RANKS.split('').map((r) => ({ r, label: r === 'T' ? '10' : r }));
 
@@ -65,6 +65,94 @@ function drawSpeechBubble(
   g.restore();
 }
 
+export interface BluffLayout {
+  cw: number;
+  ch: number;
+  lift: number;
+  arc: number;
+  handCy: number;
+  handSpan: number;
+  plateCy: number;
+  plateH: number;
+  plateScale: number;
+  /** Opponent card width. */
+  sw: number;
+  opp: { x: number; slotW: number; cardsCy: number; plateCy: number }[];
+  mid: { top: number; bottom: number; cy: number; cw: number; lineA: number; lineB: number; lineC: number };
+}
+
+const SLOT = 24; // height of one text line in the centre zone
+
+/**
+ * Zoned vertical layout for a w x h canvas: opponents (top) · centre (3 text lines + pile) · my plate · my hand (bottom).
+ * Picks the biggest card width at which every zone fits.
+ */
+export function computeLayout(w: number, h: number, nOpp: number, _nHand = 0): BluffLayout {
+  const plateScale = Math.max(0.8, Math.min(1, w / 450));
+  const plateH = 40 * plateScale;
+  const arc = 0.3;
+  const perRowMax = Math.max(1, Math.floor(w / (122 * plateScale)));
+  const rows = Math.max(1, Math.ceil(nOpp / perRowMax));
+  const perRow = Math.max(1, Math.ceil(nOpp / rows));
+  const maxCw = Math.min(100, w / 6.4, h * 0.2);
+  const top = 6;
+  let cw = 36;
+  for (let c = Math.floor(maxCw); c >= 36; c--) {
+    const sh = Math.max(24, Math.round(c * 0.5)) * CARD_RATIO;
+    const oppH = rows * (sh + 3 + plateH + 6);
+    const handH = c * CARD_RATIO * 1.25 + arc * c * 0.5 + 3 + 8;
+    const midMin = SLOT * 4 + c * 0.8 * CARD_RATIO;
+    if (top + oppH + midMin + 4 + plateH + 4 + handH <= h) {
+      cw = c;
+      break;
+    }
+  }
+  const ch = cw * CARD_RATIO;
+  const lift = ch * 0.25;
+  const handCy = h - 8 - 3 - arc * cw * 0.25 - ch / 2;
+  const plateCy = handCy - ch / 2 - lift - 4 - plateH / 2;
+  const sw = Math.max(24, Math.round(cw * 0.5));
+  const sh = sw * CARD_RATIO;
+  const cell = sh + 3 + plateH + 6;
+  const opp: BluffLayout['opp'] = [];
+  for (let i = 0; i < nOpp; i++) {
+    const r = Math.floor(i / perRow);
+    const inRow = Math.min(perRow, nOpp - r * perRow);
+    const j = i - r * perRow;
+    const slotW = w / inRow;
+    const y0 = top + r * cell;
+    opp.push({ x: slotW * (j + 0.5), slotW, cardsCy: y0 + sh / 2, plateCy: y0 + sh + 3 + plateH / 2 });
+  }
+  const midTop = top + rows * cell + 2;
+  const midBottom = plateCy - plateH / 2 - 4;
+  const M = midBottom - midTop;
+  const midCw = Math.max(32, Math.min(cw * 1.4, (M - SLOT * 4) / CARD_RATIO, (w - 2 * 90) / 1.8));
+  const group = SLOT * 3 + midCw * CARD_RATIO + 8;
+  const g0 = midTop + Math.max(0, (M - group) / 2);
+  return {
+    cw,
+    ch,
+    lift,
+    arc,
+    handCy,
+    handSpan: w - 28,
+    plateCy,
+    plateH,
+    plateScale,
+    sw,
+    opp,
+    mid: {
+      top: midTop,
+      bottom: midBottom,
+      cy: g0 + SLOT + 4 + (midCw * CARD_RATIO) / 2,
+      cw: midCw,
+      lineA: g0 + SLOT / 2,
+      lineB: g0 + SLOT + 8 + midCw * CARD_RATIO + SLOT / 2,
+      lineC: g0 + SLOT * 2 + 8 + midCw * CARD_RATIO + SLOT / 2,
+    },
+  };
+}
+
 export function createUI(ctx: UICtx<BluffAction, BluffSettings>): GameUI<BluffView> {
   ensureBluffStyle();
 
@@ -74,6 +162,7 @@ export function createUI(ctx: UICtx<BluffAction, BluffSettings>): GameUI<BluffVi
   let lastMoves = -1;
   let lastWindowSeq = -1;
   let windowStartedAt = 0;
+  let revealHold: { rev: BluffReveal; moves: number; until: number } | null = null;
 
   // Selected card keys (from keysFor(sortedHand, 'me:')) so duplicates in 2-deck games are tracked cleanly.
   const selectedKeys = new Set<string>();
@@ -168,99 +257,86 @@ export function createUI(ctx: UICtx<BluffAction, BluffSettings>): GameUI<BluffVi
     if (!v) return;
     const n = v.hands.length;
     const me = viewer ?? ctx.localSeats[0] ?? 0;
-    const cw = cardWidth(w, h);
-    const small = Math.max(24, Math.round(cw * 0.48));
-    const plateScale = Math.max(0.88, Math.min(1, w / 410));
+    const myHand = getSortedMyHand(v, me);
+    const opps: Seat[] = [];
+    for (let k = 1; k < n; k++) opps.push((me + k) % n);
+    const L = computeLayout(w, h, opps.length, myHand.length);
+    const { cw, mid } = L;
+    const pilePos: Pt = { x: w / 2, y: mid.cy };
+    const pilePlaced: Placed = { x: pilePos.x, y: pilePos.y, angle: 0, w: mid.cw };
+    const capSize = Math.max(11, Math.min(14, cw * 0.22));
+    const spotOf = new Map<Seat, Pt>();
+    opps.forEach((s, i) => spotOf.set(s, { x: L.opp[i]!.x, y: L.opp[i]!.cardsCy }));
 
-    const spots = seatSpots(n, me, w, h, { rx: 0.37, ry: 0.34, cy: 0.42 });
-    const pilePos: Pt = { x: w * 0.5, y: h * 0.40 };
-    const pilePlaced: Placed = { x: pilePos.x, y: pilePos.y, angle: 0, w: cw };
+    const rev = v.reveal ?? (revealHold && now < revealHold.until ? revealHold.rev : null);
+    const revMoves = v.reveal ? v.moves : (revealHold?.moves ?? 0);
+    if (!v.reveal && revealHold && now < revealHold.until) table.pc.animate(revealHold.until - now);
 
-    // 1. Centre pile or reveal
-    if (v.reveal) {
-      const r = v.reveal;
-      const revW = Math.min(cw * 1.02, Math.max(36, (w - 48) / Math.max(3, r.cards.length) - 8));
-      const places = row(r.cards.length, pilePos.x, pilePos.y - 6, revW, 6);
-      const revKeys = keysFor(r.cards, `rev:${v.moves}:`);
+    // 1. Centre: pile or reveal, with three separate text slots (A above, B below, C hint)
+    if (rev) {
+      const places = fan(rev.cards.length, pilePos.x, pilePos.y, mid.cw, w - 24, { maxStep: mid.cw * 0.72 });
+      const revKeys = keysFor(rev.cards, `rev:${revMoves}:`);
       places.forEach((p, i) => {
-        motion.from(revKeys[i]!, { ...pilePlaced, w: revW }, i * 35);
+        motion.from(revKeys[i]!, { ...pilePlaced, w: mid.cw * 0.7 }, i * 35);
         const q = motion.at(revKeys[i]!, p, now);
-        drawCard(g, r.cards[i]!, q.x, q.y, q.w, {
-          highlight: r.wasBluff ? '#ef4444' : '#22c55e',
-        });
+        drawCard(g, rev.cards[i]!, q.x, q.y, q.w, { faceDown: false, highlight: rev.wasBluff ? '#ef4444' : '#22c55e' });
       });
-      const verdict = r.wasBluff ? 'Bluff!' : 'Truth!';
-      pill(g, verdict, pilePos.x, pilePos.y - (revW * CARD_RATIO) / 2 - 20, {
-        size: Math.max(13, cw * 0.24),
-        bg: r.wasBluff ? '#b91c1c' : '#15803d',
+      pill(g, rev.wasBluff ? 'Bluff!' : 'Truth!', w / 2, mid.lineA, {
+        size: capSize + 2,
+        bg: rev.wasBluff ? '#b91c1c' : '#15803d',
         fg: '#fff',
         border: '#fdfcf7',
       });
-      pill(g, `${v.names[r.loser]} takes ${r.pileSize}`, pilePos.x, pilePos.y + (revW * CARD_RATIO) / 2 + 16, {
-        size: Math.max(11, cw * 0.19),
-      });
+      pill(g, `${v.names[rev.loser]} takes ${rev.pileSize}`, w / 2, mid.lineB, { size: capSize });
     } else if (v.pile > 0) {
-      // Messy stack of face-down cards underneath last play
       const lastCount = v.lastPlay?.count ?? 0;
       const underCount = Math.max(0, v.pile - lastCount);
       const stackLayers = Math.min(9, underCount);
+      const pw = mid.cw * 0.94;
       for (let i = 0; i < stackLayers; i++) {
         const dx = (((i * 37) % 11) - 5) * 1.6;
         const dy = (((i * 53) % 9) - 4) * 1.3;
         const ang = (((i * 29) % 13) - 6) * 0.04;
-        drawCard(g, null, pilePos.x + dx - cw * 0.08, pilePos.y + dy, cw * 0.94, { angle: ang, shadow: i === 0 });
+        drawCard(g, null, pilePos.x + dx - mid.cw * 0.08, pilePos.y + dy, pw, { angle: ang, shadow: i === 0 });
       }
-      // Last play's cards on top slightly offset
       if (v.lastPlay) {
         const lp = v.lastPlay;
-        const lpW = cw * 0.94;
-        const lpPlaces = fan(lp.count, pilePos.x + cw * 0.18, pilePos.y - cw * 0.08, lpW, cw * 1.5, { arc: 0.25, maxStep: lpW * 0.28 });
-        const fromSpot = spots[lp.seat] ?? pilePos;
+        const lpW = pw;
+        const lpPlaces = fan(lp.count, pilePos.x + mid.cw * 0.18, pilePos.y, lpW, mid.cw * 1.5, { arc: 0.2, maxStep: lpW * 0.28 });
+        const fromSpot = spotOf.get(lp.seat) ?? { x: w / 2, y: h - 40 };
         lpPlaces.forEach((p, i) => {
           const k = `lp:${v.window.seq}:${i}`;
           motion.from(k, { x: fromSpot.x, y: fromSpot.y, angle: 0, w: lpW * 0.6 }, i * 35);
           const q = motion.at(k, p, now);
-          drawCard(g, null, q.x, q.y, q.w, {
-            angle: q.angle,
-            highlight: v.window.open ? seatColor(lp.seat) : null,
-          });
+          drawCard(g, null, q.x, q.y, q.w, { angle: q.angle, highlight: v.window.open ? seatColor(lp.seat) : null });
         });
-        const bubbleText = `${lp.count} ${rankWord(lp.rank, lp.count)}`;
-        const bubbleY = pilePos.y - (cw * CARD_RATIO) / 2 - 20;
-        drawSpeechBubble(g, bubbleText, pilePos.x + cw * 0.14, bubbleY, fromSpot, seatColor(lp.seat), Math.max(12, cw * 0.22));
+        drawSpeechBubble(g, `${lp.count} ${rankWord(lp.rank, lp.count)}`, w / 2, mid.lineA, { x: w / 2, y: mid.lineA - 40 }, seatColor(lp.seat), Math.max(12, Math.min(15, cw * 0.22)));
       }
-      pill(g, `${v.pile} in pile`, pilePos.x, pilePos.y + (cw * CARD_RATIO) / 2 + 16, {
-        size: Math.max(11, cw * 0.19),
-      });
+      pill(g, `${v.pile} in pile${v.discarded > 0 ? ` · ${v.discarded} discarded` : ''}`, w / 2, mid.lineB, { size: capSize });
     } else {
-      drawSlot(g, pilePos.x, pilePos.y, cw, v.declaredRank ? rankWord(v.declaredRank, 2) : 'Start');
+      drawSlot(g, pilePos.x, pilePos.y, mid.cw, v.declaredRank ? rankWord(v.declaredRank, 2) : 'Start');
+      if (v.discarded > 0) pill(g, `${v.discarded} discarded`, w / 2, mid.lineB, { size: capSize, fg: CREAM });
     }
 
-    // Active rank pill when round is in progress (and no reveal blocking)
-    if (!v.reveal && v.declaredRank && !v.lastPlay) {
-      pill(g, `Rank: ${rankWord(v.declaredRank, 2)}`, pilePos.x, pilePos.y - (cw * CARD_RATIO) / 2 - 18, {
-        size: Math.max(11, cw * 0.2),
-        border: GOLD,
-      });
+    if (!rev && v.declaredRank && !v.lastPlay) {
+      pill(g, `Rank: ${rankWord(v.declaredRank, 2)}`, w / 2, mid.lineA, { size: capSize, border: GOLD });
     }
 
-    // 2. Opponents around the table
-    for (let s = 0; s < n; s++) {
-      if (s === me) continue;
-      const sp = spots[s]!;
+    // 2. Opponents across the top zone (cards, then plate underneath)
+    opps.forEach((s, i) => {
+      const o = L.opp[i]!;
       const hand = v.hands[s]!;
       const count = typeof hand === 'number' ? hand : hand.length;
       const finIdx = v.finished.indexOf(s);
       const isFin = finIdx >= 0;
-      const places = fan(count, sp.x, sp.y - small * 0.45, small, Math.min(w * 0.28, 150));
-      const keys = typeof hand === 'number' ? places.map((_, i) => `o${s}:${i}`) : keysFor(hand, `o${s}:`);
-      const origin = v.reveal && v.reveal.loser === s ? pilePlaced : { x: w / 2, y: h * 0.4, angle: 0, w: small };
-      places.forEach((p, i) => {
-        motion.from(keys[i]!, origin, lastMoves < 0 ? i * 18 : 0);
-        const q = motion.at(keys[i]!, p, now);
-        drawCard(g, typeof hand === 'number' ? null : hand[i]!, q.x, q.y, q.w, { angle: q.angle });
+      const places = fan(count, o.x, o.cardsCy, L.sw, Math.min(o.slotW - 12, 150));
+      const keys = typeof hand === 'number' ? places.map((_, j) => `o${s}:${j}`) : keysFor(hand, `o${s}:`);
+      const origin = rev && rev.loser === s ? pilePlaced : { x: w / 2, y: mid.cy, angle: 0, w: L.sw };
+      places.forEach((p, j) => {
+        motion.from(keys[j]!, origin, lastMoves < 0 ? j * 18 : 0);
+        const q = motion.at(keys[j]!, p, now);
+        drawCard(g, typeof hand === 'number' ? null : hand[j]!, q.x, q.y, q.w, { angle: q.angle });
       });
-
       let sub = isFin ? `Finished ${ordinal(finIdx + 1)}` : `${count} card${count === 1 ? '' : 's'}`;
       if (!isFin && v.passed.includes(s)) sub += ' · Pass';
       drawSeatPlate(
@@ -274,27 +350,24 @@ export function createUI(ctx: UICtx<BluffAction, BluffSettings>): GameUI<BluffVi
           badge: isFin ? ordinal(finIdx + 1) : undefined,
           bot: ctx.players[s]?.kind === 'bot',
         },
-        sp.x,
-        sp.y + small * 0.5,
-        plateScale,
+        o.x,
+        o.plateCy,
+        L.plateScale,
       );
-    }
+    });
 
-    // 3. My hand at the bottom
-    const myHand = getSortedMyHand(v, me);
-    const handY = h - (cw * CARD_RATIO) / 2 - cw * 0.28 - 8;
-    const myPlaces = fan(myHand.length, w / 2, handY, cw, w - 20, { arc: 0.55 });
+    // 3. My plate, then my hand at the bottom
+    const myPlaces = fan(myHand.length, w / 2, L.handCy, cw, L.handSpan, { arc: L.arc });
     const myKeys = keysFor(myHand, 'me:');
-    const myOrigin = v.reveal && v.reveal.loser === me ? pilePlaced : { x: w / 2, y: h * 0.4, angle: 0, w: cw };
+    const myOrigin = rev && rev.loser === me ? pilePlaced : { x: w / 2, y: mid.cy, angle: 0, w: cw };
 
     handHits = [];
     myPlaces.forEach((p, i) => {
       const c = myHand[i]!;
       const k = myKeys[i]!;
       const isSel = selectedKeys.has(k);
-      const lift = isSel ? cw * 0.28 : 0;
       motion.from(k, myOrigin, lastMoves < 0 ? i * 25 : 0);
-      const q = motion.at(k, { ...p, y: p.y - lift }, now);
+      const q = motion.at(k, { ...p, y: p.y - (isSel ? L.lift : 0) }, now);
       drawCard(g, c, q.x, q.y, q.w, { angle: q.angle, highlight: isSel ? GOLD : null });
       handHits.push({ ...q, card: c, key: k });
     });
@@ -302,7 +375,6 @@ export function createUI(ctx: UICtx<BluffAction, BluffSettings>): GameUI<BluffVi
     const myFinIdx = v.finished.indexOf(me);
     const myIsFin = myFinIdx >= 0;
     const mySub = myIsFin ? `Finished ${ordinal(myFinIdx + 1)}` : `${myHand.length} card${myHand.length === 1 ? '' : 's'}${v.passed.includes(me) ? ' · Pass' : ''}`;
-    const myPlateY = handY - cw * CARD_RATIO * 0.5 - cw * 0.28 - 18;
     drawSeatPlate(
       g,
       {
@@ -315,28 +387,25 @@ export function createUI(ctx: UICtx<BluffAction, BluffSettings>): GameUI<BluffVi
         bot: ctx.players[me]?.kind === 'bot',
       },
       w / 2,
-      myPlateY,
-      plateScale,
+      L.plateCy,
+      L.plateScale,
     );
 
-    // 4. Big red "Bluff!" button with shrinking countdown ring during challenge window
+    // 4. Big red "Bluff!" button with shrinking countdown ring, beside the pile
     bluffBtnHit = null;
     const showBluffBtn = canAct && !v.over && v.window.open && v.window.callers.includes(me);
     if (showBluffBtn) {
       const elapsed = Math.max(0, now - windowStartedAt);
       const frac = Math.max(0, Math.min(1, 1 - elapsed / v.window.limitMs));
-      const r = Math.max(30, Math.min(42, cw * 0.62));
-      const bx = w >= 480 ? Math.min(w - r - 20, pilePos.x + cw * 1.55) : w / 2;
-      const by = w >= 480 ? pilePos.y : Math.min(myPlateY - r - 22, pilePos.y + (cw * CARD_RATIO) / 2 + r + 32);
+      const r = Math.max(26, Math.min(40, cw * 0.55, (mid.bottom - mid.top) * 0.22));
+      const bx = Math.min(w - r - 12, pilePos.x + mid.cw * 1.05 + r + 10);
+      const by = pilePos.y;
 
       g.save();
-      // Drop shadow
       g.beginPath();
       g.arc(bx, by + 3, r, 0, Math.PI * 2);
       g.fillStyle = 'rgba(0,0,0,.38)';
       g.fill();
-
-      // Red button body
       g.beginPath();
       g.arc(bx, by, r, 0, Math.PI * 2);
       g.fillStyle = '#dc2626';
@@ -344,8 +413,6 @@ export function createUI(ctx: UICtx<BluffAction, BluffSettings>): GameUI<BluffVi
       g.lineWidth = 2;
       g.strokeStyle = '#fecaca';
       g.stroke();
-
-      // Shrinking countdown ring
       if (frac > 0) {
         g.beginPath();
         g.arc(bx, by, r + 5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
@@ -354,9 +421,8 @@ export function createUI(ctx: UICtx<BluffAction, BluffSettings>): GameUI<BluffVi
         g.strokeStyle = frac < 0.28 ? '#fde047' : '#fff';
         g.stroke();
       }
-
       g.fillStyle = '#fff';
-      g.font = `800 ${Math.max(13, r * 0.38)}px ${UI_FONT}`;
+      g.font = `800 ${Math.max(12, r * 0.38)}px ${UI_FONT}`;
       g.textAlign = 'center';
       g.textBaseline = 'middle';
       g.fillText('BLUFF!', bx, by + 0.5);
@@ -368,12 +434,7 @@ export function createUI(ctx: UICtx<BluffAction, BluffSettings>): GameUI<BluffVi
       const hint = v.declaredRank
         ? `Tap 1–${v.maxPlay} cards to play as ${rankWord(v.declaredRank, 2)}, or Pass`
         : `Tap 1–${v.maxPlay} cards and pick a rank to start`;
-      feltText(g, hint, w / 2, Math.max(24, myPlateY - 30), { size: Math.max(11, Math.min(13, w * 0.032)), color: GOLD, maxWidth: w - 24 });
-    }
-
-    // Discarded counter top-left if any cards discarded
-    if (v.discarded > 0) {
-      pill(g, `Discarded: ${v.discarded}`, 58, 18, { size: 11, fg: CREAM });
+      feltText(g, hint, w / 2, mid.lineC, { size: Math.max(11, Math.min(13, w * 0.032)), color: GOLD, maxWidth: w - 24 });
     }
 
     motion.endFrame();
@@ -502,6 +563,8 @@ export function createUI(ctx: UICtx<BluffAction, BluffSettings>): GameUI<BluffVi
         clearSelection();
       }
 
+      // Keep the revealed cards on screen for a moment even if the next move follows quickly.
+      if (v.reveal && v.moves !== lastMoves) revealHold = { rev: v.reveal, moves: v.moves, until: performance.now() + 2200 };
       view = v;
       viewer = who;
       canAct = act;
