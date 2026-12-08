@@ -43,6 +43,72 @@ function plateWidthEstimate(g: CanvasRenderingContext2D, name: string, sub: stri
   return Math.max(nw, sw) + 26 * scale + 22 * scale;
 }
 
+export interface TPLayout {
+  cw: number; // my card width
+  small: number; // opponent card width
+  ps: number; // plate scale
+  plateH: number;
+  blockH: number; // opponent block: plate + gap + 3 face-down cards (or side by side when `wide`)
+  wide: boolean; // opponent block lays plate and cards side by side (landscape, 5-6 seats)
+  oppTop: number;
+  oppBottom: number;
+  cx: number;
+  cy: number; // pot centre
+  rx: number;
+  ry: number;
+  infoY: number;
+  bannerY: number;
+  myTop: number;
+  pillY: number;
+  plateY: number;
+  handY: number;
+  handTop: number;
+  handBottom: number;
+}
+
+/** Zoned vertical layout: opponents (top) · pot + status + banner (middle) · my pill, plate, hand (bottom). */
+export function tpLayout(w: number, h: number, n = 2): TPLayout {
+  const cwO = clamp(Math.min(w / 5.8, h / 5.1), 48, 96);
+  const small = Math.round(clamp(cwO * 0.48, 26, 46));
+  const ps = clamp(w / 400, 0.88, 1);
+  const plateH = 40 * ps;
+  const cw = Math.round(clamp(Math.min((w - 16) / 3.0, h / 6.2), 44, 96));
+  const ch = cw * CARD_RATIO;
+  const handBottom = h - 8;
+  const handY = handBottom - ch / 2 - 0.23 * cw; // outer cards of the arc drop 0.175 cw, plus tilt
+  const handTop = handY - ch / 2;
+  const plateY = handTop - 6 - plateH / 2;
+  const pillSize = Math.max(11, Math.round(cw * 0.16));
+  const pillH = pillSize * 1.6;
+  const pillY = plateY - plateH / 2 - 3 - pillH / 2;
+  const myTop = pillY - pillH / 2;
+  const bannerY = myTop - 4 - 13;
+  const infoY = bannerY - 13 - 3 - 7;
+  const oppTop = 4;
+  const oppBottom = infoY - 7 - 3;
+  const wide = n >= 5 && w > h * 1.3;
+  const cardsH = small * CARD_RATIO + 0.14 * small;
+  const blockH = wide ? Math.max(plateH, cardsH) : plateH + 4 + cardsH;
+  const zh = oppBottom - oppTop;
+  const cy = Math.max(oppTop + blockH + 29, oppTop + zh / 2);
+  const ry = Math.max(10, cy - oppTop - blockH / 2);
+  const rx = (w < 480 ? (n >= 5 ? 0.4 : 0.37) : 0.39) * w;
+  return { cw, small, ps, plateH, blockH, oppTop, oppBottom, wide, cx: w / 2, cy, rx, ry, infoY, bannerY, myTop, pillY, plateY, handY, handTop, handBottom };
+}
+
+/** A pill whose text is shrunk until it fits in maxW. */
+function fitPill(g: CanvasRenderingContext2D, text: string, cx: number, cy: number, size: number, maxW: number, o: NonNullable<Parameters<typeof pill>[4]>): void {
+  let sz = size;
+  g.save();
+  while (sz > 9) {
+    g.font = `700 ${sz}px ${UI_FONT}`;
+    if (g.measureText(text).width + sz * 1.1 <= maxW) break;
+    sz -= 0.5;
+  }
+  g.restore();
+  pill(g, text, cx, cy, { ...o, size: sz });
+}
+
 export function createUI(ctx: UICtx<TPAction, TPSettings>): GameUI<TPView> {
   let view: TPView | null = null;
   let viewer: Seat | null = null;
@@ -67,13 +133,16 @@ export function createUI(ctx: UICtx<TPAction, TPSettings>): GameUI<TPView> {
 
     const n = v.names.length;
     const me = viewer ?? ctx.localSeats[0] ?? 0;
-    const cw = Math.round(clamp(Math.min(w / 5.8, h / 5.1), 48, 96));
-    const small = Math.round(clamp(cw * 0.48, 26, 46));
-    const plateScale = clamp(w / 400, 0.88, 1);
+    const L = tpLayout(w, h, n);
+    const { cw, small, ps: plateScale } = L;
+    const cwO = clamp(Math.min(w / 5.8, h / 5.1), 48, 96);
 
-    const cy = h * (w < 480 ? 0.37 : 0.39);
-    const spots = seatSpots(n, me, w, h, { rx: w < 480 ? 0.36 : 0.39, ry: w < 480 ? 0.27 : 0.3, cy });
-    const potPos: Pt = { x: w / 2, y: cy };
+    const spots = seatSpots(n, me, w, h, { rx: L.rx / w, ry: L.ry / h, cy: L.cy / h }).map((p) => ({
+      x: p.x,
+      y: clamp(p.y, L.oppTop + L.blockH / 2, L.oppBottom - L.blockH / 2),
+    }));
+    spots[me] = { x: w / 2, y: L.plateY };
+    const potPos: Pt = { x: w / 2, y: L.cy };
     lastSpots = spots;
     lastPotPos = potPos;
 
@@ -99,41 +168,38 @@ export function createUI(ctx: UICtx<TPAction, TPSettings>): GameUI<TPView> {
       table.pc.animate(560);
     }
 
-    // Centre pot + stake pill.
+    // Centre pot (chips + pill) and, in their own slot lower down, the one-line stake info.
     const chipR = clamp(w * 0.024, 9, 13);
     const displayPot = v.pot > 0 ? v.pot : v.handResult?.pot ?? 0;
     drawChips(g, v.pot, potPos.x, potPos.y - 10, chipR, { label: false });
     const potLabel = v.pot > 0 ? `Pot ${formatChips(displayPot)}` : `Won ${formatChips(displayPot)}`;
-    pill(g, potLabel, potPos.x, potPos.y + 16, { size: Math.max(12, Math.round(cw * 0.18)), border: 'rgba(232,182,76,.55)', fg: GOLD });
+    pill(g, potLabel, potPos.x, potPos.y + 16, { size: Math.max(12, Math.round(cwO * 0.18)), border: 'rgba(232,182,76,.55)', fg: GOLD });
     const limitTxt = v.settings.potLimit > 0 ? ` · Limit ${formatChips(v.settings.potLimit * v.settings.boot)}` : '';
     const handTxt = v.settings.matchLength > 0 ? `Hand ${v.hand}/${v.settings.matchLength}` : `Hand ${v.hand}`;
-    feltText(g, `${handTxt} · Blind ${formatChips(v.stake)} · Chaal ${formatChips(v.stake * 2)}${limitTxt}`, potPos.x, potPos.y + 39, {
-      size: Math.max(11, Math.round(cw * 0.15)),
+    feltText(g, `${handTxt} · Blind ${formatChips(v.stake)} · Chaal ${formatChips(v.stake * 2)}${limitTxt}`, potPos.x, L.infoY, {
+      size: Math.max(11, Math.round(cwO * 0.15)),
       color: '#cfe3d5',
       weight: 500,
-      maxWidth: w - 36,
+      maxWidth: w - 16,
     });
 
     const isTurnActive = (s: Seat) => (v.phase === 'play' || v.phase === 'sideshow') && v.turn === s;
 
-    // Opponents around the table.
+    // Opponents: each a block of plate on top, face-down cards underneath.
     for (let s = 0; s < n; s++) {
       if (s === me) continue;
       const sp = spots[s]!;
       const name = v.names[s] ?? `P${s + 1}`;
       const sub = `${formatChips(v.chips[s]!)} · ${seatTag(v, s)}`;
-      const estW = plateWidthEstimate(g, name, sub, plateScale);
-      const px = clamp(sp.x, estW / 2 + 6, w - estW / 2 - 6);
-      const py = clamp(sp.y, 26, h - cw * CARD_RATIO - 54);
-
-      // Position the opponent's 3 cards slightly towards the centre pot so they don't cover the plate.
-      const dx = potPos.x - px;
-      const dy = potPos.y - py;
-      const dist = Math.hypot(dx, dy) || 1;
-      const offset = small * 0.85 + 24;
+      const plateW = plateWidthEstimate(g, name, sub, plateScale);
       const cardSpan = small * 1.95;
-      const cardCx = clamp(px + (dx / dist) * offset, cardSpan / 2 + 6, w - cardSpan / 2 - 6);
-      const cardCy = clamp(py + (dy / dist) * offset, small * CARD_RATIO * 0.5 + 6, h - cw * CARD_RATIO - 46);
+      const estW = L.wide ? plateW + 6 + cardSpan : Math.max(plateW, cardSpan + small * 0.5);
+      const px = clamp(sp.x, estW / 2 + 6, w - estW / 2 - 6);
+      const blockTop = sp.y - L.blockH / 2;
+      const plateX = L.wide ? px - estW / 2 + plateW / 2 : px;
+      const py = L.wide ? sp.y : blockTop + L.plateH / 2;
+      const cardCx = L.wide ? px + estW / 2 - cardSpan / 2 : px;
+      const cardCy = L.wide ? sp.y : blockTop + L.plateH + 4 + (small * CARD_RATIO) / 2;
 
       const hand = v.hands[s]!;
       const count = typeof hand === 'number' ? hand : hand.length;
@@ -161,7 +227,7 @@ export function createUI(ctx: UICtx<TPAction, TPSettings>): GameUI<TPView> {
           badge: v.dealer === s ? 'D' : undefined,
           bot: ctx.players[s]?.kind === 'bot',
         },
-        px,
+        plateX,
         py,
         plateScale,
       );
@@ -170,8 +236,8 @@ export function createUI(ctx: UICtx<TPAction, TPSettings>): GameUI<TPView> {
     // Viewer's large 3-card hand at the bottom (kept clear of the action bar).
     const mine = v.hands[me];
     const myCount = typeof mine === 'number' ? mine : mine?.length ?? 0;
-    const handY = h - (cw * CARD_RATIO) / 2 - 14;
-    const mySpan = Math.min(w - 28, cw * 3.1);
+    const handY = L.handY;
+    const mySpan = Math.min(w - 16, cw * 3.1);
     const myPlaces = fan(myCount, w / 2, handY, cw, mySpan, { arc: 0.35, maxStep: cw * 0.78 });
     const myKeys = typeof mine === 'number' ? myPlaces.map((_, i) => `h${v.hand}:me:${i}`) : keysFor(mine ?? [], `h${v.hand}:me:`);
     const myDim = v.packed[me] || v.busted[me];
@@ -205,7 +271,7 @@ export function createUI(ctx: UICtx<TPAction, TPSettings>): GameUI<TPView> {
     });
 
     // Viewer's plate right above their hand.
-    const myPlateY = handY - (cw * CARD_RATIO) / 2 - 26;
+    const myPlateY = L.plateY;
     const myName = v.names[me] ?? 'You';
     const mySub = `${formatChips(v.chips[me]!)} · ${seatTag(v, me)}`;
     drawSeatPlate(
@@ -230,25 +296,29 @@ export function createUI(ctx: UICtx<TPAction, TPSettings>): GameUI<TPView> {
         const bx = w / 2;
         const by = handY;
         const label = 'See cards';
-        const bw = Math.max(106, cw * 1.55);
-        const bh = 32;
+        const bw = Math.min(w - 16, Math.max(120, cw * 1.6));
+        const bh = 38;
         g.save();
+        g.shadowColor = 'rgba(0,0,0,.55)';
+        g.shadowBlur = 10;
+        g.shadowOffsetY = 3;
         roundRect(g, bx - bw / 2, by - bh / 2, bw, bh, bh / 2);
-        g.fillStyle = 'rgba(10, 34, 23, 0.92)';
-        g.fill();
-        g.lineWidth = 2;
-        g.strokeStyle = GOLD;
-        g.stroke();
         g.fillStyle = GOLD;
-        g.font = `700 13px ${UI_FONT}`;
+        g.fill();
+        g.shadowColor = 'transparent';
+        g.lineWidth = 2;
+        g.strokeStyle = '#fff3c9';
+        g.stroke();
+        g.fillStyle = '#1a2a1f';
+        g.font = `800 15px ${UI_FONT}`;
         g.textAlign = 'center';
         g.textBaseline = 'middle';
         g.fillText(label, bx, by + 0.5);
         g.restore();
-        seeBtnHit = { x: bx - bw / 2, y: by - bh / 2, w: bw, h: bh };
+        seeBtnHit = { x: bx - bw / 2 - 4, y: by - bh / 2 - 4, w: bw + 8, h: bh + 8 };
       } else if (Array.isArray(mine) && mine.length === 3) {
         const ev = evaluateHand(mine);
-        pill(g, ev.name, w / 2, myPlateY - 29, {
+        pill(g, ev.name, w / 2, L.pillY, {
           size: Math.max(11, Math.round(cw * 0.16)),
           bg: 'rgba(5,20,13,.85)',
           fg: '#f3ead3',
@@ -258,21 +328,20 @@ export function createUI(ctx: UICtx<TPAction, TPSettings>): GameUI<TPView> {
     }
 
     // Banner between pot and viewer's hand for sideshow prompts or hand-over result.
-    const bannerY = (potPos.y + 42 + myPlateY - 32) / 2;
+    const bannerY = L.bannerY;
     if (v.phase === 'sideshow' && v.pendingSideshow) {
       const { requester, target } = v.pendingSideshow;
       const msg =
         target === me
           ? `${v.names[requester]} wants a sideshow — Accept or Decline?`
           : `${v.names[requester]} asked ${v.names[target]} for a sideshow…`;
-      pill(g, msg, w / 2, bannerY, { size: Math.max(11, Math.round(w < 420 ? 11.5 : 13)), fg: GOLD, border: GOLD });
+      fitPill(g, msg, w / 2, bannerY, w < 420 ? 11.5 : 13, w - 16, { fg: GOLD, border: GOLD });
     } else if ((v.phase === 'handOver' || v.phase === 'over') && v.handResult) {
       const hr = v.handResult;
       const winStr = hr.winners.map((s) => v.names[s] ?? `P${s + 1}`).join(' & ');
       const detail = hr.handName ? ` · ${hr.handName}` : ' · others packed';
       const msg = `${winStr} won ${formatChips(hr.pot)}${detail}`;
-      pill(g, msg, w / 2, bannerY, {
-        size: Math.max(11.5, Math.round(w < 420 ? 12 : 14)),
+      fitPill(g, msg, w / 2, bannerY, w < 420 ? 12 : 14, w - 16, {
         bg: 'rgba(7, 29, 19, 0.94)',
         fg: GOLD,
         border: GOLD,
@@ -280,8 +349,7 @@ export function createUI(ctx: UICtx<TPAction, TPSettings>): GameUI<TPView> {
     } else if (v.last?.type === 'sideshowRes' && v.last.accepted && (v.last.seat === me || v.last.target === me)) {
       const other = v.last.seat === me ? v.last.target : v.last.seat;
       const won = v.last.loser !== me;
-      pill(g, `Sideshow vs ${v.names[other]}: ${won ? 'You won!' : 'You packed'}`, w / 2, bannerY, {
-        size: 12,
+      fitPill(g, `Sideshow vs ${v.names[other]}: ${won ? 'You won!' : 'You packed'}`, w / 2, bannerY, 12, w - 16, {
         fg: won ? '#86efac' : '#fca5a5',
         border: won ? '#34d399' : '#f87171',
       });
