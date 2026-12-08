@@ -81,24 +81,61 @@ function decideCall(s: BluffState, seat: Seat, level: BotLevel, rng: Rng): boole
   const accounted = guaranteedAccountedFor(s, seat, lp.rank, lp.seat);
   const maxPossible = Math.max(0, totalOfRank - accounted);
   if (claimCount > maxPossible) return true; // Provably impossible!
-  if (accusedRemaining === 0) return true; // Would win immediately if unchallenged!
 
-  // Players about to go out (1–2 cards left): call aggressively unless claim is easy to make.
-  if (accusedRemaining <= 2) {
-    if (claimCount >= maxPossible) return true;
-    return rng.next() < 0.6;
+  // Accused emptied their hand:
+  // If they started the round with their final cards, they had no reason to bluff their own rank.
+  // If they followed an existing rank to go out, call to prevent them stealing the win!
+  if (accusedRemaining === 0) {
+    const startedRoundWithLastPlay = s.pile.length === claimCount;
+    return !startedRoundWithLastPlay;
   }
 
-  // Compute rough combinatoric likelihood across unknown cards.
+  // Compute probability that `accused` actually held at least `claimCount` copies of `lp.rank`
+  // in their hand of size `(accusedRemaining + claimCount)` drawn from `unknownPool`.
   const totalDeck = 52 * s.decks;
   const knownCardsCount = hand.length + s.ownPileCards[seat]!.length + s.discarded;
   const unknownPool = Math.max(claimCount, totalDeck - knownCardsCount);
-  let pAllTrue = 1;
-  for (let i = 0; i < claimCount; i++) {
-    pAllTrue *= Math.max(0, maxPossible - i) / Math.max(1, unknownPool - i);
+  const accusedHandBefore = accusedRemaining + claimCount;
+  const isFollow = s.pile.length > claimCount;
+
+  // P(0 copies in accused's hand) = C(unknownPool - maxPossible, accusedHandBefore) / C(unknownPool, accusedHandBefore)
+  // More directly: approximate P(accused had >= claimCount copies) via hypergeometric bound.
+  let pHadEnough = 1;
+  if (maxPossible < claimCount) {
+    pHadEnough = 0;
+  } else if (claimCount === 1) {
+    let pZero = 1;
+    for (let i = 0; i < accusedHandBefore; i++) {
+      pZero *= Math.max(0, unknownPool - maxPossible - i) / Math.max(1, unknownPool - i);
+    }
+    pHadEnough = 1 - pZero;
+  } else {
+    // Expected ratio for multi-card claims
+    for (let i = 0; i < claimCount; i++) {
+      pHadEnough *= Math.max(0, maxPossible - i) / Math.max(1, unknownPool - i);
+    }
+    pHadEnough = Math.min(1, pHadEnough * Math.max(1, (accusedHandBefore * (accusedHandBefore - 1)) / 2));
   }
-  if (claimCount >= 3 && maxPossible === claimCount && pAllTrue < 0.005) return rng.next() < 0.75;
-  if (pAllTrue < 0.002 && s.pile.length <= 10) return rng.next() < 0.5;
+
+  // Players about to go out (1–2 cards left): call suspicious claims.
+  if (accusedRemaining <= 2) {
+    if (claimCount >= 2 && maxPossible <= claimCount) return true;
+    if (pHadEnough < 0.35 && s.pile.length <= 10) return true;
+    if (isFollow && s.pile.length <= 6) return rng.next() < 0.65;
+    return false;
+  }
+
+  // Follow plays are much more likely to be bluffs when few copies remain or accused has fewer cards.
+  if (isFollow && maxPossible <= 1 && pHadEnough < 0.55 && s.pile.length <= 9) {
+    return rng.next() < 0.8;
+  }
+  if (isFollow && maxPossible <= 2 && pHadEnough < 0.4 && s.pile.length <= 8) {
+    return rng.next() < 0.65;
+  }
+  if (claimCount >= 3 && maxPossible === claimCount && s.pile.length <= 9) {
+    return rng.next() < 0.7;
+  }
+  if (pHadEnough < 0.2 && s.pile.length <= 8) return rng.next() < 0.7;
   return false;
 }
 
@@ -143,17 +180,6 @@ export function botMove(s: BluffState, seat: Seat, level: BotLevel, rng: Rng, no
     });
     const bestRank = sortedRanks[0]!;
     const real = groups.get(bestRank)!.slice(0, s.maxPlay);
-
-    // Hard: when pile is empty (start of round) and hand is still sizeable (>= 5 cards),
-    // occasionally dump 1 singleton unwanted card alongside a pair/triple? Keep start clean or low risk:
-    // Actually starting truthfully with largest group avoids losing lead on a challenge; dumping on small piles
-    // when following is safer and avoids throwing away round starter control unless we have >= 7 cards.
-    if (level === 'hard' && hand.length >= 7 && real.length < s.maxPlay && rng.next() < 0.25) {
-      const singleton = ranks.find((r) => r !== bestRank && groups.get(r)!.length === 1);
-      if (singleton) {
-        return { t: 'play', cards: [...real, groups.get(singleton)![0]!], rank: bestRank };
-      }
-    }
     return { t: 'play', cards: real, rank: bestRank };
   }
 
@@ -190,23 +216,14 @@ export function botMove(s: BluffState, seat: Seat, level: BotLevel, rng: Rng, no
   }
 
   // Hard bot:
-  // If we have matching cards, play all of them (up to maxPlay).
-  // Also dump 1 unwanted singleton as a bluff when the pile is small (low risk) and hand >= 5.
+  // Play matching cards truthfully (zero bluff risk when we already hold the rank).
   if (real.length > 0) {
-    const maxReal = real.slice(0, s.maxPlay);
-    if (maxReal.length < s.maxPlay && s.pile.length <= 2 && hand.length >= 5 && rng.next() < 0.35) {
-      const singletonRank = [...groups.keys()].find((r) => r !== rank && groups.get(r)!.length === 1);
-      if (singletonRank) {
-        return { t: 'play', cards: [...maxReal, groups.get(singletonRank)![0]!], rank };
-      }
-    }
-    return { t: 'play', cards: maxReal, rank };
+    return { t: 'play', cards: real.slice(0, s.maxPlay), rank };
   }
 
-  // No matching cards: dump 1 unwanted singleton when pile is tiny (<= 2 cards, low risk).
-  // Avoid bluffing if an opponent has very few cards or if pile is large, unless we'd otherwise let them win?
-  // Note: passing when someone else has 0 cards? They'd already finish when we pass; if we bluff with 1 card on a small pile, we might shed a singleton cheaply.
-  if (s.pile.length <= 2 && hand.length >= 4 && rng.next() < 0.45) {
+  // No matching cards: dump 1 unwanted singleton as a bluff when pile is small-to-medium (<= 6 cards),
+  // or take a shot at winning with our final card when the pile is tiny (<= 3 cards).
+  if ((s.pile.length <= 6 && hand.length >= 2 && rng.next() < 0.85) || (hand.length === 1 && s.pile.length <= 3)) {
     const singletonRank = [...groups.keys()].find((r) => groups.get(r)!.length === 1);
     const dumpCard = singletonRank ? groups.get(singletonRank)![0]! : pickRandom(hand);
     return { t: 'play', cards: [dumpCard], rank };
