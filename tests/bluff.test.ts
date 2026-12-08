@@ -304,7 +304,7 @@ describe('bluff engine', () => {
   it('hard bots beat easy bots more often than not', async () => {
     let hardFirst = 0;
     let hardBeatEasy = 0;
-    const games = 40;
+    const games = 150; // measured: hard beats each easy ~66%, finishes first ~51%
     for (let g = 0; g < games; g++) {
       const ps: PlayerInfo[] = [
         { seat: 0, name: 'Hard', kind: 'bot', botLevel: 'hard' },
@@ -321,8 +321,8 @@ describe('bluff engine', () => {
       if (hardPlace < st.finished.indexOf(2)) hardBeatEasy++;
       r.stop();
     }
-    // Pairwise vs each Easy bot (80 matchups), Hard should win > 55% of matchups and beat 33% 1st-place baseline.
-    expect(hardBeatEasy).toBeGreaterThan(45);
-    expect(hardFirst).toBeGreaterThanOrEqual(16);
+    // Pairwise vs each Easy bot (300 matchups) Hard should win > 58%, and finish first well above the 33% baseline.
+    expect(hardBeatEasy).toBeGreaterThan(174);
+    expect(hardFirst).toBeGreaterThanOrEqual(60);
   });
 });
