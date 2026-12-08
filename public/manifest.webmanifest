@@ -1,0 +1,17 @@
+{
+  "id": "./",
+  "name": "Notebook Games",
+  "short_name": "Notebook",
+  "description": "Pen-and-paper classroom games: Dots and Boxes, Tic-Tac-Toe, SOS, Battleship and more. Bots, pass and play, or online peer-to-peer.",
+  "categories": ["games"],
+  "display": "standalone",
+  "orientation": "any",
+  "start_url": "./",
+  "scope": "./",
+  "lang": "en",
+  "background_color": "#fbf8ef",
+  "theme_color": "#fbf8ef",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

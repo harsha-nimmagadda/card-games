@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en" style="background:#fbf8ef">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#fbf8ef" />
+    <meta name="color-scheme" content="light" />
+    <meta name="description" content="Notebook Games: the pen-and-paper games from the back of your class notebook. Play bots, pass and play, or online with friends peer-to-peer." />
+    <meta name="apple-mobile-web-app-title" content="Notebook" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <title>Notebook Games</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <style>
+      html, body { margin: 0; height: 100%; background: #fbf8ef; }
+      #boot {
+        position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
+        background: #fbf8ef repeating-linear-gradient(transparent 0 31px, rgba(80,130,200,.35) 31px 32px);
+        transition: opacity .35s ease-out; font: 700 clamp(36px, 10vw, 64px)/1 'Segoe Print', 'Comic Sans MS', cursive; color: #1d4ed8;
+      }
+      #boot.done { opacity: 0; pointer-events: none; }
+    </style>
+  </head>
+  <body>
+    <div id="boot" role="status" aria-label="Loading Notebook Games">Notebook Games</div>
+    <div id="ui"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
