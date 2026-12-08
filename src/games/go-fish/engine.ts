@@ -101,6 +101,17 @@ function settle(s: GFState): GFState {
   const totalBooks = s.books.reduce((a, b) => a + b.length, 0);
   if (totalBooks === 13) return { ...s, over: true };
   let { hands, deck, books, turn } = s;
+  // Anyone left empty-handed (e.g. they just gave their last cards away) draws a card from the pond straight away,
+  // so the player to move always has someone to ask while the pond lasts.
+  for (let k = 0; k < n && deck.length > 0; k++) {
+    const p = (turn + k) % n;
+    if (hands[p]!.length > 0) continue;
+    hands = hands.slice();
+    books = books.slice();
+    const [d, rest] = draw(deck, 1);
+    hands[p] = d;
+    deck = rest;
+  }
   for (let guard = 0; guard < n * 2; guard++) {
     if (hands[turn]!.length > 0) return { ...s, hands, deck, books, turn };
     if (deck.length > 0) {

@@ -22,7 +22,7 @@ const game: GameDef<GFState, GFAction, GFView, GFSettings> = {
     'If they have any, they hand them all over and you go again.',
     'If not: "Go fish!" Draw a card. Drew the rank you asked for? Go again. Otherwise the turn passes.',
     'Four of a kind is a book and goes face up in front of you.',
-    'Run out of cards on your turn? Draw one from the pond.',
+    'Run out of cards? Draw one from the pond.',
     'When all 13 books are made, the most books wins.',
   ],
   minPlayers: 2,
