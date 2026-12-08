@@ -2,12 +2,223 @@ import { keysFor, Motion } from '../../cards/anim';
 import { seatColor } from '../../cards/colors';
 import { CardTable, type BarButton, type SliderSpec } from '../../cards/controls';
 import type { Card } from '../../cards/deck';
-import { cardWidth, fan, row, seatSpots, type Placed, type Pt } from '../../cards/layout';
-import { CARD_RATIO, drawCard, drawChips, drawSeatPlate, drawSlot, feltText, formatChips, GOLD, pill } from '../../cards/render';
+import { cardWidth, fan, row, type Placed } from '../../cards/layout';
+import { CARD_RATIO, drawCard, drawChips, drawSeatPlate, drawSlot, feltText, formatChips, GOLD, pill, UI_FONT } from '../../cards/render';
 import type { GameUI, Seat, UICtx } from '../types';
 import type { THAction, THSettings, THView } from './engine';
 
-const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+// ------------------------------------------------------------------ layout (pure maths, unit-testable)
+
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+export interface OppSlot {
+  seat: Seat;
+  /** Hole-card fan centre / width / rect, plate centre + rect, blind-badge centre, bet-chip stack centre + rect. */
+  cardsCx: number;
+  cardsCy: number;
+  cards: Rect;
+  plate: Rect;
+  plateCx: number;
+  plateCy: number;
+  badge: Rect;
+  chipsCx: number;
+  chipsCy: number;
+  chips: Rect;
+}
+export interface THLayout {
+  M: number;
+  info: Rect;
+  opp: OppSlot[];
+  oppCw: number;
+  chipR: number;
+  plateScale: number;
+  pot: Rect;
+  potCy: number;
+  board: Rect;
+  boardCy: number;
+  boardCw: number;
+  boardGap: number;
+  banner: Rect;
+  bannerTop: number;
+  myCw: number;
+  hand: Rect;
+  handCy: number;
+  myPlate: Rect;
+  myPlateCy: number;
+  myBadge: Rect;
+  myChipsCx: number;
+  myChipsCy: number;
+  myChips: Rect;
+  k: number;
+  fits: boolean;
+}
+export type TextW = (text: string, size: number, weight: number) => number;
+
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+const MARGIN = 8;
+const POT_H = 28;
+const BANNER_H = 34;
+const GAP = 6;
+
+/** Mirrors drawSeatPlate's sizing. */
+export function plateSize(name: string, sub: string, scale: number, tw: TextW): { w: number; h: number } {
+  const fs = 12.5 * scale;
+  const nameW = Math.min(tw(name, fs, 700), 110 * scale);
+  const subW = sub ? tw(sub, fs * 0.9, 500) : 0;
+  return { w: Math.max(nameW, subW) + 26 * scale + 22 * scale, h: (sub ? 40 : 30) * scale };
+}
+
+/**
+ * Zoned vertical layout: top = opponents (cards, then plate), middle = pot / board / result banner, bottom = my plate then my hand.
+ * Everything is shrunk (k < 1) until the middle zone is big enough for pot + board + banner.
+ */
+export function computeLayout(w: number, h: number, n: number, me: Seat, names: string[], subs: string[], tw: TextW): THLayout {
+  let last!: THLayout;
+  for (let k = 1; k >= 0.5; k -= 0.04) {
+    last = attempt(w, h, n, me, names, subs, tw, k);
+    if (last.fits) return last;
+  }
+  return last;
+}
+
+function attempt(w: number, h: number, n: number, me: Seat, names: string[], subs: string[], tw: TextW, k: number): THLayout {
+  const M = MARGIN;
+  const landscape = w > h;
+  const cw = cardWidth(w, h);
+  const chipR = Math.max(7, Math.min(12, Math.round(Math.min(w, h) * 0.02)));
+  const m = n - 1;
+
+  // ---- sizes shared by both zones
+  const oppBase = m <= 2 ? Math.min(64, cw * 0.9) : Math.min(54, cw * 0.6);
+  const oppCw = Math.round(Math.max(26, oppBase * k));
+  const oppCardH = oppCw * CARD_RATIO;
+  const cardsRowH = oppCardH + 4;
+  const oR = Math.max(6, Math.round(chipR * 0.75));
+  const oChipsW = Math.max(4.2 * oR + 2, 38);
+  const sideW = Math.max(oChipsW, 30) + 6;
+  const cardsW = oppCw + oppCw * 0.62;
+  const opps: Seat[] = [];
+  for (let i = 1; i < n; i++) opps.push((me + i) % n);
+  // Plate scale: shrink plates a little when that saves a whole row of opponents.
+  const psBase = clamp(w / 440, 0.88, 1);
+  const rowsAt = (sc: number) => {
+    let uw = 0;
+    for (const s of opps) uw = Math.max(uw, plateSize(names[s] ?? `P${s + 1}`, subs[s] ?? '', sc, tw).w, cardsW + 2 * sideW);
+    uw += 6;
+    const pr = Math.max(1, Math.floor((w - 2 * M) / uw));
+    return Math.max(1, Math.ceil(m / pr));
+  };
+  let ps = psBase;
+  let bestRows = rowsAt(ps);
+  for (const f of [0.92, 0.85, 0.78]) {
+    const r = rowsAt(psBase * f);
+    if (r < bestRows) {
+      bestRows = r;
+      ps = psBase * f;
+    }
+  }
+  const plateH = 40 * ps;
+  const rows = bestRows;
+  const perRow = Math.ceil(m / rows);
+  const unitH = cardsRowH + 6 + plateH;
+
+  // ---- bottom zone: my hand, plate above it
+  const myCw = Math.round(Math.max(40, clamp(Math.min(w / 4.4, h / (landscape ? 6.2 : 4.6)), 50, 100) * k));
+  const myCardH = myCw * CARD_RATIO;
+  const arcDrop = 0.14 * myCw * 0.5 + 2;
+  const handCy = h - M - arcDrop - myCardH / 2;
+  const handTop = handCy - myCardH / 2 - 6; // winners lift 6
+  const handW = Math.min(w - 2 * M, myCw + myCw * 1.06);
+  const hand: Rect = { x: w / 2 - handW / 2, y: handTop, w: handW, h: h - M - handTop };
+  const myPlateSz = plateSize(names[me] ?? 'You', subs[me] ?? '', ps, tw);
+  const myPlateCy = handTop - 3 - myPlateSz.h / 2;
+  const myPlate: Rect = { x: w / 2 - myPlateSz.w / 2, y: myPlateCy - myPlateSz.h / 2, w: myPlateSz.w, h: myPlateSz.h };
+  const midBottom = myPlate.y - 6 - 4; // room for the dealer badge sticking out of the plate
+  const myBadge: Rect = { x: myPlate.x - 30, y: myPlateCy - 9, w: 26, h: 18 };
+  const chipsR = Math.max(6, Math.round(chipR * 0.85));
+  const chipsW = Math.max(4.2 * chipsR + 2, 40);
+  const myChipsCx = myPlate.x + myPlate.w + 14 + chipsW / 2;
+  const myChipsCy = myPlateCy - chipsR * 0.7;
+  const myChips: Rect = { x: myChipsCx - chipsW / 2, y: myPlateCy - plateH / 2, w: chipsW, h: plateH };
+
+  // ---- top zone: opponents in rows (cards row, plate under it)
+  const per = perRow;
+  const top0 = 24;
+  const opp: OppSlot[] = [];
+  opps.forEach((s, idx) => {
+    const row = Math.floor(idx / per);
+    const inRow = Math.min(per, m - row * per);
+    const col = idx - row * per;
+    const cell = (w - 2 * M) / inRow;
+    const cx = M + cell * (col + 0.5);
+    const rowTop = top0 + row * (unitH + 4);
+    const cardsCy = rowTop + cardsRowH / 2;
+    const plateSz = plateSize(names[s] ?? `P${s + 1}`, subs[s] ?? '', ps, tw);
+    const plateCy = rowTop + cardsRowH + 6 + plateH / 2;
+    const chipsCx = cx + cardsW / 2 + 6 + oChipsW / 2;
+    opp.push({
+      seat: s,
+      cardsCx: cx,
+      cardsCy,
+      cards: { x: cx - cardsW / 2, y: rowTop, w: cardsW, h: cardsRowH },
+      plate: { x: cx - plateSz.w / 2, y: plateCy - plateSz.h / 2, w: plateSz.w, h: plateSz.h },
+      plateCx: cx,
+      plateCy,
+      badge: { x: cx - cardsW / 2 - 6 - 26, y: cardsCy - 9, w: 26, h: 18 },
+      chipsCx,
+      chipsCy: cardsCy - 5,
+      chips: { x: chipsCx - oChipsW / 2, y: rowTop, w: oChipsW, h: cardsRowH },
+    });
+  });
+  const topBottom = top0 + rows * unitH + (rows - 1) * 4;
+
+  // ---- middle zone: pot, board, banner
+  const boardGap = Math.max(3, Math.round(cw * 0.08));
+  const bw = (w - 2 * M - 4 * boardGap) / 5;
+  const boardCw = Math.round(Math.max(32, Math.min(80, bw, cw * 1.2) * k));
+  const boardH = boardCw * CARD_RATIO;
+  const need = POT_H + GAP + boardH + GAP + BANNER_H;
+  const midTop = topBottom + 6;
+  const midH = midBottom - midTop;
+  const start = midTop + Math.max(0, (midH - need) / 2);
+  const potCy = start + POT_H / 2;
+  const boardCy = start + POT_H + GAP + boardH / 2;
+  const boardW = 5 * boardCw + 4 * boardGap;
+  const bannerTop = start + POT_H + GAP + boardH + GAP;
+  return {
+    M,
+    info: { x: w / 2 - 90, y: 6, w: 180, h: 16 },
+    opp,
+    oppCw,
+    chipR,
+    plateScale: ps,
+    pot: { x: w / 2 - 70, y: start, w: 140, h: POT_H },
+    potCy,
+    board: { x: w / 2 - boardW / 2, y: boardCy - boardH / 2, w: boardW, h: boardH },
+    boardCy,
+    boardCw,
+    boardGap,
+    banner: { x: M, y: bannerTop, w: w - 2 * M, h: BANNER_H },
+    bannerTop,
+    myCw,
+    hand,
+    handCy,
+    myPlate,
+    myPlateCy,
+    myBadge,
+    myChipsCx,
+    myChipsCy,
+    myChips,
+    k,
+    fits: midH >= need && boardCw >= 32,
+  };
+}
+
+const fitSize = (text: string, size: number, maxW: number) => Math.max(9, Math.min(size, (maxW - size * 1.1) / (text.length * 0.6)));
 
 export function createUI(ctx: UICtx<THAction, THSettings>): GameUI<THView> {
   let view: THView | null = null;
@@ -38,25 +249,33 @@ export function createUI(ctx: UICtx<THAction, THSettings>): GameUI<THView> {
 
     const n = v.names.length;
     const me = viewer ?? ctx.localSeats[0] ?? 0;
-    const cw = cardWidth(w, h);
-    const portrait = h > w * 1.05;
-    const plateScale = Math.max(0.88, Math.min(1, w / 440));
-    const chipR = Math.max(7, Math.min(12, Math.round(Math.min(w, h) * 0.02)));
+    const winSet = new Set<Card>(v.handResult?.showdown ? v.handResult.winningCards : []);
+    const winSeatSet = new Set<Seat>(v.handResult?.winners ?? []);
 
-    // Bottom hand geometry (viewer's large hole cards).
-    const myCw = Math.round(Math.max(50, Math.min(92, Math.min(w / 5.6, h / 5.2))));
-    const myCardH = myCw * CARD_RATIO;
-    const handY = h - myCardH / 2 - 10;
-    const myPlateY = handY - myCardH / 2 - 26;
-
-    // Community cards geometry.
-    const maxBoardW = n >= 4 && w < 520 ? w * 0.66 : w * 0.72;
-    const boardGap = Math.max(3, Math.round(cw * 0.08));
-    const boardCw = Math.round(Math.max(34, Math.min(80, Math.min(cw * 0.95, (maxBoardW - boardGap * 4) / 5))));
-    const boardCardH = boardCw * CARD_RATIO;
-    const boardY = n === 4 && portrait ? Math.round(h * 0.47) : Math.round(h * (portrait ? 0.41 : 0.45));
-    const potY = Math.round(boardY - boardCardH / 2 - (portrait ? 28 : 34));
-    const deckPos: Placed = { x: w / 2, y: potY - 12, angle: 0, w: boardCw * 0.8 };
+    // Plate subtitle: stack, then the showdown hand name or the last action.
+    const subs = v.names.map((_, s) => {
+      const parts = [formatChips(v.stacks[s]!)];
+      const extra = (v.handResult?.showdown ? v.handResult.seatHands[s] : null) ?? v.lastAction[s];
+      if (extra) parts.push(extra);
+      return parts.join(' · ');
+    });
+    const tw: TextW = (text, size, weight) => {
+      g.font = `${weight} ${size}px ${UI_FONT}`;
+      return g.measureText(text).width;
+    };
+    const L = computeLayout(w, h, n, me, v.names, subs, tw);
+    const { chipR, plateScale } = L;
+    const deckPos: Placed = { x: w / 2, y: L.potCy, angle: 0, w: L.boardCw * 0.8 };
+    const plateOf = (s: Seat, isTurn: boolean) => ({
+      name: v.names[s] ?? `P${s + 1}`,
+      color: seatColor(s),
+      sub: subs[s]!,
+      active: isTurn || (v.phase !== 'play' && winSeatSet.has(s)),
+      out: v.folded[s] || v.busted[s],
+      badge: s === v.dealer ? 'D' : undefined,
+      timer: isTurn && v.turnLimit > 0 ? Math.max(0, 1 - (now - turnLocalStart) / (v.turnLimit * 1000)) : undefined,
+      bot: ctx.players[s]?.kind === 'bot',
+    });
 
     // Top info line (Hand & Blinds).
     feltText(g, `Hand ${v.handNum} · Blinds ${v.sb}/${v.bb}`, w / 2, 14, {
@@ -65,78 +284,16 @@ export function createUI(ctx: UICtx<THAction, THSettings>): GameUI<THView> {
       weight: 600,
     });
 
-    // Pot display above community cards.
-    const prevPotSum = v.pots.reduce((a, p) => a + p.amount, 0);
-    const livePotSum = prevPotSum + v.bets.reduce((a, b) => a + b, 0);
-    if (prevPotSum > 0) {
-      drawChips(g, prevPotSum, w / 2, potY - 6, chipR, { label: false });
-    }
-    if (livePotSum > 0) {
-      const potLabel =
-        v.pots.length > 1
-          ? `Pots: ${v.pots.map((p) => formatChips(p.amount)).join(' + ')}`
-          : `Pot ${formatChips(livePotSum)}`;
-      pill(g, potLabel, w / 2, potY + (prevPotSum > 0 ? chipR + 10 : 0), {
-        size: Math.max(11, Math.min(13, w * 0.03)),
-        fg: GOLD,
-        border: 'rgba(232,182,76,0.4)',
-      });
-    }
-
-    // Winning 5-card set for showdown highlight.
-    const winSet = new Set<Card>(v.handResult?.showdown ? v.handResult.winningCards : []);
-    const winSeatSet = new Set<Seat>(v.handResult?.winners ?? []);
-
-    // Community cards (5 fixed slots so cards don't jump as turn/river appear).
-    const boardPlaces = row(5, w / 2, boardY, boardCw, boardGap);
-    const commKeys = keysFor(v.community, 'board:');
-    for (let i = 0; i < 5; i++) {
-      const slot = boardPlaces[i]!;
-      const card = v.community[i];
-      if (!card) {
-        drawSlot(g, slot.x, slot.y, slot.w);
-      } else {
-        const key = commKeys[i]!;
-        motion.from(key, deckPos, i < 3 ? i * 70 : 0);
-        const isWin = winSet.has(card);
-        const target = isWin ? { ...slot, y: slot.y - 4 } : slot;
-        const q = motion.at(key, target, now);
-        drawCard(g, card, q.x, q.y, q.w, {
-          highlight: isWin ? GOLD : null,
-          dim: winSet.size > 0 && !isWin,
-        });
-      }
-    }
-
-    // Opponent layout around the upper/side table arc.
-    const oppCw = Math.round(Math.max(28, Math.min(54, cw * 0.56)));
-    const spotOpts =
-      n === 4 && portrait
-        ? { rx: 0.36, ry: 0.22, cy: 0.31 }
-        : { rx: portrait ? 0.36 : 0.39, ry: portrait ? 0.29 : 0.34, cy: portrait ? 0.36 : 0.42 };
-    const spots = seatSpots(n, me, w, h, spotOpts);
-
-    // Draw opponents.
-    for (let s = 0; s < n; s++) {
-      if (s === me) continue;
-      const raw = spots[s]!;
-      const padX = Math.min(62, w * 0.16);
-      const sp: Pt = {
-        x: Math.max(padX, Math.min(w - padX, raw.x)),
-        y: Math.max(48, Math.min(myPlateY - 58, raw.y)),
-      };
-
+    // Opponents: cards (+ blind badge left, bet chips right), plate underneath.
+    for (const o of L.opp) {
+      const s = o.seat;
       const isTurn = v.phase === 'play' && v.turn === s;
-      const timerRatio = isTurn && v.turnLimit > 0 ? Math.max(0, 1 - (now - turnLocalStart) / (v.turnLimit * 1000)) : undefined;
-
-      // Hole cards for opponent.
       const hc = v.holeCards[s]!;
       const cardCount = typeof hc === 'number' ? hc : hc.length;
       const cardsVisible = Array.isArray(hc);
-      const cardOffsetY = raw.side === 'top' ? -oppCw * 0.92 : -oppCw * 0.85;
       if (cardCount > 0 && !v.busted[s]) {
-        const oppPlaces = fan(cardCount, sp.x, sp.y + cardOffsetY, oppCw, oppCw * 2.2, { arc: 0.22, maxStep: oppCw * 0.72 });
-        oppPlaces.forEach((p, i) => {
+        const places = fan(cardCount, o.cardsCx, o.cardsCy, L.oppCw, o.cards.w, { arc: 0.12, maxStep: L.oppCw * 0.62 });
+        places.forEach((p, i) => {
           const key = `opp:${s}:${i}`;
           motion.from(key, deckPos, i * 60);
           const card = cardsVisible ? hc[i]! : null;
@@ -150,47 +307,64 @@ export function createUI(ctx: UICtx<THAction, THSettings>): GameUI<THView> {
           });
         });
       }
+      drawSeatPlate(g, plateOf(s, isTurn), o.plateCx, o.plateCy, plateScale);
+      drawBlindBadge(g, s, v, o.badge.x + o.badge.w / 2, o.badge.y + o.badge.h / 2);
+      if (v.bets[s]! > 0) drawChips(g, v.bets[s]!, o.chipsCx, o.chipsCy, Math.max(6, Math.round(chipR * 0.75)));
+    }
 
-      // Seat plate.
-      const subParts = [formatChips(v.stacks[s]!)];
-      if (v.lastAction[s]) subParts.push(v.lastAction[s]!);
-      const plate = {
-        name: v.names[s] ?? `P${s + 1}`,
-        color: seatColor(s),
-        sub: subParts.join(' · '),
-        active: isTurn || (v.phase !== 'play' && winSeatSet.has(s)),
-        out: v.folded[s] || v.busted[s],
-        badge: s === v.dealer ? 'D' : undefined,
-        timer: timerRatio,
-        bot: ctx.players[s]?.kind === 'bot',
-      };
-      const sz = drawSeatPlate(g, plate, sp.x, sp.y, plateScale);
+    // Pot (collected chips left of the label).
+    const prevPotSum = v.pots.reduce((a, p) => a + p.amount, 0);
+    const livePotSum = prevPotSum + v.bets.reduce((a, b) => a + b, 0);
+    if (livePotSum > 0) {
+      const potLabel = v.pots.length > 1 ? `Pots: ${v.pots.map((p) => formatChips(p.amount)).join(' + ')}` : `Pot ${formatChips(livePotSum)}`;
+      const size = fitSize(potLabel, Math.max(11, Math.min(13, w * 0.03)), w - 2 * L.M - 50);
+      const sz = pill(g, potLabel, w / 2, L.potCy, { size, fg: GOLD, border: 'rgba(232,182,76,0.4)' });
+      if (prevPotSum > 0) drawChips(g, prevPotSum, w / 2 - sz.w / 2 - chipR - 6, L.potCy + 2, Math.round(chipR * 0.8), { label: false });
+    }
 
-      // SB / BB mini pill beside plate.
-      drawBlindBadge(g, s, v, sp.x - sz.w / 2 + 4, sp.y - sz.h / 2 + 2);
-
-      // Showdown hand name near opponent if revealed.
-      const handName = v.handResult?.showdown ? v.handResult.seatHands[s] : null;
-      if (handName) {
-        pill(g, handName, sp.x, sp.y + sz.h / 2 + 11, {
-          size: 11,
-          fg: winSeatSet.has(s) ? GOLD : '#e5e7eb',
-          border: winSeatSet.has(s) ? GOLD : undefined,
-        });
-      }
-
-      // Opponent street bet chips towards center.
-      if (v.bets[s]! > 0) {
-        const bx = lerp(sp.x, w / 2, raw.side === 'top' ? 0.25 : 0.32);
-        const by = lerp(sp.y + (raw.side === 'top' ? 28 : 18), boardY, 0.36);
-        drawChips(g, v.bets[s]!, bx, by, chipR);
+    // Community cards (5 fixed slots so cards don't jump as turn/river appear).
+    const boardPlaces = row(5, w / 2, L.boardCy, L.boardCw, L.boardGap);
+    const commKeys = keysFor(v.community, 'board:');
+    for (let i = 0; i < 5; i++) {
+      const slot = boardPlaces[i]!;
+      const card = v.community[i];
+      if (!card) {
+        drawSlot(g, slot.x, slot.y, slot.w);
+      } else {
+        const key = commKeys[i]!;
+        motion.from(key, deckPos, i < 3 ? i * 70 : 0);
+        const isWin = winSet.has(card);
+        const q = motion.at(key, isWin ? { ...slot, y: slot.y - 4 } : slot, now);
+        drawCard(g, card, q.x, q.y, q.w, { highlight: isWin ? GOLD : null, dim: winSet.size > 0 && !isWin });
       }
     }
 
-    // Viewer's hole cards at the bottom.
+    // Result banner under the board.
+    if (v.handResult && (v.phase === 'handOver' || v.phase === 'over')) {
+      const main = v.handResult.pots[0];
+      if (main) {
+        const who = main.winners.map((s) => v.names[s]).join(' & ');
+        const headline = v.handResult.showdown ? `${who} won ${formatChips(main.amount)} · ${main.handName}` : `${who} won ${formatChips(main.amount)}`;
+        pill(g, headline, w / 2, L.bannerTop + 12, {
+          size: fitSize(headline, Math.max(12, Math.min(14, w * 0.032)), w - 2 * L.M),
+          fg: GOLD,
+          bg: 'rgba(5,20,13,0.92)',
+          border: GOLD,
+        });
+        if (v.handResult.pots.length > 1) {
+          const sideText = v.handResult.pots
+            .slice(1)
+            .map((p, idx) => `Side ${idx + 1}: ${p.winners.map((s) => v.names[s]).join(' & ')} (${formatChips(p.amount)})`)
+            .join(' · ');
+          feltText(g, sideText, w / 2, L.bannerTop + 29, { size: Math.max(9, fitSize(sideText, 11, w - 2 * L.M) - 1), color: '#f3ead3' });
+        }
+      }
+    }
+
+    // My hole cards at the bottom, then my plate above them.
     const myHc = v.holeCards[me];
     const myCards = Array.isArray(myHc) ? myHc : [];
-    const myPlaces = fan(myCards.length, w / 2, handY, myCw, Math.min(w - 24, myCw * 2.5), { arc: 0.24, maxStep: myCw * 1.06 });
+    const myPlaces = fan(myCards.length, w / 2, L.handCy, L.myCw, L.hand.w, { arc: 0.14, maxStep: L.myCw * 1.06 });
     const myKeys = keysFor(myCards, 'me:');
     myPlaces.forEach((p, i) => {
       const c = myCards[i]!;
@@ -204,68 +378,9 @@ export function createUI(ctx: UICtx<THAction, THSettings>): GameUI<THView> {
         highlight: isWin ? GOLD : null,
       });
     });
-
-    // Viewer's seat plate above their cards.
-    const myTurn = v.phase === 'play' && v.turn === me;
-    const myTimer = myTurn && v.turnLimit > 0 ? Math.max(0, 1 - (now - turnLocalStart) / (v.turnLimit * 1000)) : undefined;
-    const mySub = [formatChips(v.stacks[me]!)];
-    if (v.lastAction[me]) mySub.push(v.lastAction[me]!);
-    const myPlateSz = drawSeatPlate(
-      g,
-      {
-        name: v.names[me] ?? 'You',
-        color: seatColor(me),
-        sub: mySub.join(' · '),
-        active: myTurn || (v.phase !== 'play' && winSeatSet.has(me)),
-        out: v.folded[me] || v.busted[me],
-        badge: me === v.dealer ? 'D' : undefined,
-        timer: myTimer,
-        bot: ctx.players[me]?.kind === 'bot',
-      },
-      w / 2,
-      myPlateY,
-      plateScale,
-    );
-    drawBlindBadge(g, me, v, w / 2 - myPlateSz.w / 2 + 4, myPlateY - myPlateSz.h / 2 + 2);
-
-    // Viewer's bet chips above viewer's plate.
-    if (v.bets[me]! > 0) {
-      drawChips(g, v.bets[me]!, w / 2, myPlateY - myPlateSz.h / 2 - 22, chipR);
-    }
-
-    // Viewer's showdown hand name (or live best hand hint on flop+).
-    if (v.handResult?.showdown && v.handResult.seatHands[me]) {
-      pill(g, v.handResult.seatHands[me]!, w / 2, handY - myCardH / 2 + 4, {
-        size: 11.5,
-        fg: winSeatSet.has(me) ? GOLD : '#f3ead3',
-        border: winSeatSet.has(me) ? GOLD : undefined,
-      });
-    }
-
-    // Showdown / Hand-over result banner below community cards.
-    if (v.handResult && (v.phase === 'handOver' || v.phase === 'over')) {
-      const main = v.handResult.pots[0];
-      const bannerY = boardY + boardCardH / 2 + 24;
-      if (main) {
-        const who = main.winners.map((s) => v.names[s]).join(' & ');
-        const headline = v.handResult.showdown
-          ? `${who} won ${formatChips(main.amount)} · ${main.handName}`
-          : `${who} won ${formatChips(main.amount)}`;
-        pill(g, headline, w / 2, bannerY, {
-          size: Math.max(12, Math.min(14, w * 0.032)),
-          fg: GOLD,
-          bg: 'rgba(5,20,13,0.92)',
-          border: GOLD,
-        });
-        if (v.handResult.pots.length > 1) {
-          const sideText = v.handResult.pots
-            .slice(1)
-            .map((p, idx) => `Side ${idx + 1}: ${p.winners.map((s) => v.names[s]).join(' & ')} (${formatChips(p.amount)})`)
-            .join(' · ');
-          feltText(g, sideText, w / 2, bannerY + 22, { size: 11.5, color: '#f3ead3' });
-        }
-      }
-    }
+    drawSeatPlate(g, plateOf(me, v.phase === 'play' && v.turn === me), w / 2, L.myPlateCy, plateScale);
+    drawBlindBadge(g, me, v, L.myBadge.x + L.myBadge.w / 2, L.myBadge.y + L.myBadge.h / 2);
+    if (v.bets[me]! > 0) drawChips(g, v.bets[me]!, L.myChipsCx, L.myChipsCy, Math.max(6, Math.round(chipR * 0.85)));
 
     motion.endFrame();
     if (motion.busy(now)) table.pc.animate(motion.remaining(now));
@@ -275,11 +390,7 @@ export function createUI(ctx: UICtx<THAction, THSettings>): GameUI<THView> {
     if (v.busted[s]) return;
     const label = s === v.sbSeat ? 'SB' : s === v.bbSeat ? 'BB' : null;
     if (!label) return;
-    pill(g, label, x, y, {
-      size: 11,
-      bg: label === 'BB' ? '#ca8a04' : '#0284c7',
-      fg: '#ffffff',
-    });
+    pill(g, label, x, y, { size: 11, bg: label === 'BB' ? '#ca8a04' : '#0284c7', fg: '#ffffff' });
   }
 
   const table = new CardTable(ctx.mount, draw);
