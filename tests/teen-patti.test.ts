@@ -463,7 +463,7 @@ describe('teen patti bots & runner', () => {
       const r = new MatchRunner<TPState>(
         game,
         ps,
-        { matchLength: 20, startingChips: 1000, boot: 10 },
+        { matchLength: 20, startingChips: 1000, boot: 50 },
         { manual: true, now: () => clock.now },
       );
       await runBots(r, clock);

@@ -102,8 +102,8 @@ function decideBlind(v: TPView, seat: Seat, level: BotLevel, rng: Rng): TPAction
 
   // Hard: leverage the 50% blind discount for 1-2 cheap rounds with occasional blind bluffs, then see cards.
   const activeCount = activeSeats(v).length;
-  if (contrib <= boot && v.stake <= boot * 2 && rng.next() < 0.7) {
-    if (opts.canRaise && activeCount <= 3 && rng.next() < 0.14) return { t: 'raise' };
+  if (contrib <= boot && v.stake <= boot * 2 && rng.next() < 0.65) {
+    if (opts.canRaise && activeCount <= 3 && rng.next() < 0.08) return { t: 'raise' };
     return { t: 'call' };
   }
   if (contrib <= boot * 2 && v.stake <= boot && rng.next() < 0.35) {
@@ -169,7 +169,7 @@ function decideSeen(v: TPView, seat: Seat, level: BotLevel, rng: Rng): TPAction 
   const winProb = estimateWinProb(myHand, known, oppCount, 90, rng);
   const win1v1 = oppCount === 1 ? winProb : estimateWinProb(myHand, known, 1, 70, rng);
   const potOdds = opts.callAmt / Math.max(1, v.pot + opts.callAmt);
-  const playThreshold = v.stake <= boot ? 0.38 : Math.min(0.66, Math.max(0.42, potOdds * 0.92));
+  const playThreshold = v.stake <= boot ? 0.34 : Math.min(0.64, Math.max(0.42, potOdds * 0.9));
 
   if (winProb >= 0.72 || ev.category >= HandCategory.Sequence) {
     if (opts.sideshowTarget !== null && oppCount >= 2 && win1v1 >= 0.75 && rng.next() < 0.45) {
