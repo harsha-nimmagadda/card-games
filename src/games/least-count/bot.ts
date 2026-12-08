@@ -137,15 +137,20 @@ function easyMove(v: LCView, seat: Seat, rng: Rng): LCAction {
   const hand = v.hands[seat] as Card[];
   if (v.subPhase === 'discard') {
     const total = handValue(hand, v.settings, v.cutJoker);
-    if (canShow(v, seat) && total <= 3) return { t: 'show' };
+    if (canShow(v, seat) && (total <= 3 || rng.next() < 0.4)) return { t: 'show' };
     const nonJokers = hand.filter((c) => !isActiveJoker(c, v.cutJoker));
     const pool = nonJokers.length > 0 ? nonJokers : hand;
     const maxVal = Math.max(...pool.map((c) => cardValue(c, v.settings, v.cutJoker)));
     const high = pool.filter((c) => cardValue(c, v.settings, v.cutJoker) >= Math.max(1, maxVal - 3));
     const pickFrom = high.length > 0 ? high : pool;
-    return { t: 'discard', cards: [pickFrom[rng.int(pickFrom.length)]!] };
+    const one = pickFrom[rng.int(pickFrom.length)]!;
+    // Sometimes notices it can throw the whole set of that rank.
+    const set = pool.filter((c) => c[0] === one[0]);
+    return { t: 'discard', cards: set.length > 1 && rng.next() < 0.6 ? set : [one] };
   }
 
+  const low = v.prevDiscard.find((c) => cardValue(c, v.settings, v.cutJoker) <= 2);
+  if (low && rng.next() < 0.7) return { t: 'pickDiscard', card: low };
   if (v.deck > 0 || v.discardCount > 0) return { t: 'pickDeck' };
   return { t: 'pickDiscard', card: v.prevDiscard[0]! };
 }
@@ -168,7 +173,7 @@ function normalMove(v: LCView, seat: Seat, rng: Rng): LCAction {
       const val = grp.reduce((sum, c) => sum + cardValue(c, v.settings, v.cutJoker), 0);
       if (val === 0) continue;
       // Prefer sets slightly when point value is tied or close.
-      const score = val + (grp.length > 1 ? 2 : 0) + rng.next() * 0.05;
+      const score = val + (grp.length - 1) * 3 + rng.next() * 0.05;
       if (score > bestScore) {
         bestScore = score;
         bestGroup = grp;
@@ -179,7 +184,10 @@ function normalMove(v: LCView, seat: Seat, rng: Rng): LCAction {
   }
 
   const best = chooseBestPickCard(v.prevDiscard, v.settings, v.cutJoker);
-  if (best && (best.value <= 3 || isActiveJoker(best.card, v.cutJoker))) {
+  // Take low cards, and cards that pair with one we hold (the pair can be dumped together next turn: that is
+  // how hands shrink below the show limit).
+  const pairs = best ? hand.some((c) => c[0] === best.card[0]) : false;
+  if (best && (best.value <= 4 || isActiveJoker(best.card, v.cutJoker) || (pairs && best.value <= 8))) {
     return { t: 'pickDiscard', card: best.card };
   }
   if (v.deck > 0 || v.discardCount > 0) return { t: 'pickDeck' };
@@ -289,6 +297,8 @@ export function botMove(s: LCState, seat: Seat, level: BotLevel, rng: Rng): LCAc
     case 'normal':
       return normalMove(v, seat, rng);
     case 'hard':
-      return hardMove(v, seat);
+      // Two hard bots can trade the same cards back and forth forever; after a long round fall back to the simpler
+      // strategy, which keeps drawing fresh cards and always converges.
+      return (v.turnsPlayed[seat] ?? 0) > 20 ? normalMove(v, seat, rng) : hardMove(v, seat);
   }
 }

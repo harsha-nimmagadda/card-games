@@ -313,6 +313,9 @@ export function discardCards(s: LCState, seat: Seat, cards: readonly Card[]): LC
   };
 }
 
+/** Turns (all players together) after which a round is redealt without scoring. */
+export const MAX_ROUND_TURNS = 150;
+
 function finishPick(
   s: LCState,
   seat: Seat,
@@ -333,6 +336,10 @@ function finishPick(
   const turnsPlayed = s.turnsPlayed.slice();
   turnsPlayed[seat] = (turnsPlayed[seat] ?? 0) + 1;
 
+  // Safety valve: a round that drags on (players trading the same cards) is redealt by the same dealer, no points.
+  if (turnsPlayed.reduce((a, b) => a + b, 0) > MAX_ROUND_TURNS) {
+    return dealRound(s.names, s.settings, s.scores, s.eliminated, s.dealer, s.round, s.moves + 1, rngState);
+  }
   const nextTurn = nextActive(seat, s.eliminated);
   return {
     ...s,
