@@ -19,7 +19,7 @@ export interface SolitaireSettings {
 export const DEFAULT_SETTINGS: SolitaireSettings = {
   draw: 1,
   scoring: 'standard',
-  winnable: false,
+  winnable: true,
 };
 
 export function parseSettings(x: unknown): SolitaireSettings {
@@ -27,7 +27,7 @@ export function parseSettings(x: unknown): SolitaireSettings {
   return {
     draw: o.draw === 3 ? 3 : 1,
     scoring: pick(o.scoring, ['standard', 'vegas'] as const, 'standard'),
-    winnable: bool(o.winnable, false),
+    winnable: bool(o.winnable, true),
   };
 }
 

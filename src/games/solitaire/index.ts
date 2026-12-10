@@ -35,6 +35,7 @@ const game: GameDef<SolitaireState, SolitaireAction, SolitaireView, SolitaireSet
     'Tap the stock to draw 1 or 3 cards to the waste; tap the empty stock to recycle.',
     'Tap any card to auto-move it to the best spot, double-tap for foundations, or drag stacks between piles.',
     'Standard scoring awards points for moves, flips, and speed; Vegas starts at -$52 and pays $5 per foundation card.',
+    'About 1 in 5 random Klondike deals cannot be won at all. "Winnable deals only" (on by default) only deals games a solver has finished.',
   ],
   minPlayers: 1,
   maxPlayers: 1,
@@ -73,7 +74,7 @@ const game: GameDef<SolitaireState, SolitaireAction, SolitaireView, SolitaireSet
           'Winnable deals only',
           () => get().winnable,
           (winnable) => set({ ...get(), winnable }),
-          { disabled, hint: 'Finds a solvable deal before starting' },
+          { disabled, hint: 'Only deal games the solver can finish' },
         ),
       );
     },
