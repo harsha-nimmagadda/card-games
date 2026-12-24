@@ -24,8 +24,8 @@ import type { GameEngine, PlayerInfo, Seat, ViewSummary } from '../types';
 import { bool, isInt, isIntArray, isObj } from '../util';
 import { botMove } from './bot';
 
-export const TRICK_DONE_MS = 1200;
-export const HAND_OVER_MS = 5000;
+export const TRICK_DONE_MS = 1500;
+export const HAND_OVER_MS = 9000;
 
 export type PassDir = 'left' | 'right' | 'across' | 'none';
 export type HeartsPhase = 'pass' | 'play' | 'trickDone' | 'handOver' | 'over';
@@ -58,7 +58,18 @@ export interface TrickRecord {
   winner: Seat;
 }
 
+/** Facts for the results screen. */
+export interface HeartsStats {
+  /** Points per seat, at the start and after every hand. */
+  history: number[][];
+  queens: number[];
+  /** Hands without a single point. */
+  clean: number[];
+  moons: number[];
+}
+
 export interface HeartsState {
+  stats: HeartsStats;
   names: string[];
   settings: HeartsSettings;
   phase: HeartsPhase;
@@ -114,6 +125,8 @@ export interface HeartsView {
   handDelta: number[] | null;
   moonShooter: Seat | null;
   moves: number;
+  /** Only once the match is over. */
+  stats: HeartsStats | null;
 }
 
 const PASS_ROTATION: readonly PassDir[] = ['left', 'right', 'across', 'none'];
@@ -142,6 +155,7 @@ function dealHand(
   handNum: number,
   rngSeed: number,
   moves: number,
+  stats: HeartsStats,
 ): HeartsState {
   const rng = makeRng(rngSeed);
   let deck = shuffledDeck(rng);
@@ -155,6 +169,7 @@ function dealHand(
   const phase: HeartsPhase = passDir === 'none' ? 'play' : 'pass';
   const lead = findLeadSeat(hands);
   return {
+    stats,
     names,
     settings,
     phase,
@@ -191,6 +206,7 @@ export function init(players: PlayerInfo[], settings: HeartsSettings, seed: numb
     0,
     seed,
     0,
+    { history: [[0, 0, 0, 0]], queens: [0, 0, 0, 0], clean: [0, 0, 0, 0], moons: [0, 0, 0, 0] },
   );
 }
 
@@ -228,6 +244,21 @@ export function legalPlays(
   return pool;
 }
 
+const SUIT_WORD: Record<Suit, string> = { S: 'spades', H: 'hearts', D: 'diamonds', C: 'clubs' };
+
+/** Why a card may not be played now, in words for the player. Null if it may. */
+export function whyNot(hand: readonly Card[], card: Card, trick: readonly TrickPlay[], trickNum: number, heartsBroken: boolean, settings: HeartsSettings): string | null {
+  if (legalPlays(hand, trick, trickNum, heartsBroken, settings).includes(card)) return null;
+  if (trick.length === 0) {
+    if (trickNum === 0 && hand.includes('2C')) return `${cardLabel('2C')} always opens the hand`;
+    if (suitOf(card) === 'H' && !heartsBroken) return 'You can only lead a heart once one has been played';
+    return 'No points in the first trick';
+  }
+  const led = suitOf(trick[0]!.card)!;
+  if (suitOf(card) !== led && hand.some((c) => suitOf(c) === led)) return `You still have ${SUIT_WORD[led]}, so you must play one`;
+  return 'No points in the first trick';
+}
+
 export function isLegalPlay(
   hand: readonly Card[],
   card: Card,
@@ -259,8 +290,16 @@ function clearTrickDone(s: HeartsState, now: number): HeartsState {
     const handDelta =
       moonShooter !== null ? [0, 1, 2, 3].map((i) => (i === moonShooter ? 0 : 26)) : raw;
     const scores = s.scores.map((sc, i) => sc + handDelta[i]!);
+    const add = (list: number[], hit: (seat: Seat) => boolean) => list.map((n, i) => n + (hit(i) ? 1 : 0));
+    const stats: HeartsStats = {
+      history: [...s.stats.history, scores],
+      queens: add(s.stats.queens, (i) => s.qsTakenBy === i),
+      clean: add(s.stats.clean, (i) => raw[i] === 0),
+      moons: add(s.stats.moons, (i) => moonShooter === i),
+    };
     return {
       ...s,
+      stats,
       phase: 'handOver',
       trick: [],
       handDelta,
@@ -288,7 +327,7 @@ function finishHandOver(s: HeartsState): HeartsState {
       moves: s.moves + 1,
     };
   }
-  return dealHand(s.names, s.settings, s.scores, s.handNum + 1, s.rng, s.moves + 1);
+  return dealHand(s.names, s.settings, s.scores, s.handNum + 1, s.rng, s.moves + 1, s.stats);
 }
 
 export function apply(s: HeartsState, seat: Seat, a: HeartsAction, now: number): HeartsState | null {
@@ -444,6 +483,7 @@ export function view(s: HeartsState, seat: Seat | null): HeartsView {
     handDelta: s.handDelta ? s.handDelta.slice() : null,
     moonShooter: s.moonShooter,
     moves: s.moves,
+    stats: s.phase === 'over' ? s.stats : null,
   };
 }
 
@@ -549,6 +589,12 @@ export function parseView(x: unknown): HeartsView | null {
   if (moonShooter !== null && !isInt(moonShooter, 0, 3)) return null;
   if (!isInt(moves, 0, 1e7)) return null;
 
+  const st = x.stats;
+  if (st !== null) {
+    if (!isObj(st) || !Array.isArray(st.history) || st.history.length > 1001 || !st.history.every((r) => isIntArray(r, 4, 0, 10000))) return null;
+    if (![st.queens, st.clean, st.moons].every((l) => isIntArray(l, 4, 0, 1000))) return null;
+  }
+
   return x as unknown as HeartsView;
 }
 
@@ -561,7 +607,7 @@ export function summary(v: HeartsView): ViewSummary {
     return {
       toAct: [],
       scores,
-      status: `${names} ${winners.length > 1 ? 'tie' : 'wins'} with ${best} pts`,
+      status: 'Final score',
       outcome: {
         winners,
         text: `${names} ${winners.length > 1 ? 'tie' : 'wins'} with ${best} points`,
@@ -574,7 +620,7 @@ export function summary(v: HeartsView): ViewSummary {
     return {
       toAct,
       scores,
-      status: `Hand ${v.handNum + 1} · Pass 3 cards ${v.passDir}`,
+      status: `Hand ${v.handNum + 1}: pass three cards ${v.passDir === 'across' ? 'across' : `to the ${v.passDir}`}`,
       outcome: null,
     };
   }
@@ -582,8 +628,8 @@ export function summary(v: HeartsView): ViewSummary {
   if (v.phase === 'handOver') {
     const status =
       v.moonShooter !== null
-        ? `${v.names[v.moonShooter]} shot the Moon!`
-        : `Hand ${v.handNum + 1} complete`;
+        ? `${v.names[v.moonShooter]} shot the moon`
+        : `Hand ${v.handNum + 1} is over`;
     return {
       toAct: [0, 1, 2, 3],
       scores,
@@ -594,14 +640,14 @@ export function summary(v: HeartsView): ViewSummary {
   }
 
   if (v.phase === 'trickDone') {
-    const winner = v.names[v.turn] ?? '?';
+    const winner = v.names[v.turn] ?? 'Player';
     const pts = v.trick.reduce((acc, p) => acc + (suitOf(p.card) === 'H' ? 1 : p.card === 'QS' ? 13 : 0), 0);
     const handsEmpty = v.hands.every((h) => (typeof h === 'number' ? h === 0 : h.length === 0));
     return {
       toAct: handsEmpty ? [] : [v.turn],
-      lingerMs: 1200, // the finished trick
+      lingerMs: 1300, // the finished trick
       scores,
-      status: `${winner} won the trick${pts > 0 ? ` (+${pts} pts)` : ''}`,
+      status: `${winner} takes the trick${pts > 0 ? `: ${pts} ${pts === 1 ? 'point' : 'points'}` : ''}`,
       outcome: null,
     };
   }
@@ -609,16 +655,17 @@ export function summary(v: HeartsView): ViewSummary {
   // phase === 'play'
   let status = `${v.names[v.turn]}'s turn`;
   if (v.trick.length === 0 && v.trickNum === 0) {
-    status = `${v.names[v.turn]} to lead ${cardLabel('2C')}`;
+    status = `${v.names[v.turn]} opens with ${cardLabel('2C')}`;
   } else if (v.trick.length > 0) {
     const last = v.trick[v.trick.length - 1]!;
-    status = `${v.names[last.seat]} played ${cardLabel(last.card)} · ${v.names[v.turn]}'s turn`;
+    status = `${v.names[last.seat]} played ${cardLabel(last.card)}`;
   }
   return {
     toAct: [v.turn],
     scores,
     status,
     outcome: null,
+    lingerMs: v.trick.length > 0 ? 700 : undefined, // your card landing
   };
 }
 

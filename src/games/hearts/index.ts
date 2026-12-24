@@ -1,3 +1,8 @@
+import '@fontsource/cormorant-infant/latin-700.css';
+import '@fontsource/alegreya-sans/latin-500.css';
+import '@fontsource/alegreya-sans/latin-700.css';
+import '@fontsource/alegreya-sans/latin-800.css';
+import './theme.css';
 import { h } from '../../ui/dom';
 import { segmented, toggle } from '../../ui/widgets';
 import { lazyUI } from '../lazyUI';
@@ -11,28 +16,28 @@ import {
   type HeartsState,
   type HeartsView,
 } from './engine';
+import { renderHero } from './hero';
+import { renderResults } from './results';
 
-/** Home-card icon: Q♠ and ♥ cards with gold accent. viewBox 0 0 100 100. */
+/** Home-card icon: a pressed rose with thorns on an album page. viewBox 0 0 100 100. */
 const icon = `
-  <rect x="17" y="20" width="42" height="58" rx="5" fill="#fdfcf7" stroke="#222" stroke-width="2" transform="rotate(-12 38 49)"/>
-  <text x="27" y="39" font-family="Georgia,serif" font-weight="700" font-size="15" fill="#161616" transform="rotate(-12 38 49)">Q</text>
-  <path d="M36 44 c-4 5 -9 8 -9 13 c0 4 3 6 6 6 c2 0 3 -1 3 -2 c0 3 -2 5 -4 7 h8 c-2 -2 -4 -4 -4 -7 c0 1 1 2 3 2 c3 0 6 -2 6 -6 c0 -5 -5 -8 -9 -13z" fill="#161616" transform="rotate(-12 38 49)"/>
-  <rect x="41" y="20" width="42" height="58" rx="5" fill="#fdfcf7" stroke="#222" stroke-width="2" transform="rotate(11 62 49)"/>
-  <rect x="44" y="23" width="36" height="52" rx="3" fill="none" stroke="#e8b64c" stroke-width="1.3" transform="rotate(11 62 49)"/>
-  <path d="M62 63 c-9 -8 -14 -13 -14 -19 c0 -5 4 -8 8 -8 c3 0 5 2 6 4 c1 -2 3 -4 6 -4 c4 0 8 3 8 8 c0 6 -5 11 -14 19z" fill="#c8102e" transform="rotate(11 62 49)"/>`;
+  <rect x="4" y="4" width="92" height="92" rx="16" fill="#4a1626"/><rect x="13" y="13" width="74" height="74" rx="4" fill="#f3e9df"/><rect x="17" y="17" width="66" height="66" fill="none" stroke="#c9a35a" stroke-width="1.500"/>
+  <path d="M50 80Q56 64 50 46" fill="none" stroke="#2a1a2e" stroke-width="4" stroke-linecap="round"/><path d="M53 76L66 70L54 67ZM53 68L41 62L53 59Z" fill="#2a1a2e"/>
+  <g stroke="#4a1626" stroke-width="1.600"><circle cx="61.2" cy="38.0" r="8.8" fill="#b8405e"/><circle cx="53.5" cy="48.7" r="8.8" fill="#b8405e"/><circle cx="40.9" cy="44.6" r="8.8" fill="#b8405e"/><circle cx="40.9" cy="31.4" r="8.8" fill="#b8405e"/><circle cx="53.5" cy="27.3" r="8.8" fill="#b8405e"/><circle cx="55.6" cy="41.8" r="6.8" fill="#d98a9b"/><circle cx="48.1" cy="44.5" r="6.8" fill="#d98a9b"/><circle cx="43.2" cy="38.2" r="6.8" fill="#d98a9b"/><circle cx="47.7" cy="31.6" r="6.8" fill="#d98a9b"/><circle cx="55.4" cy="33.8" r="6.8" fill="#d98a9b"/><circle cx="50" cy="38" r="6.0" fill="#b8405e"/></g>`;
 
 const game: GameDef<HeartsState, HeartsAction, HeartsView, HeartsSettings> = {
   id: 'hearts',
   name: 'Hearts',
-  blurb: 'Avoid hearts and the Queen of Spades — or take them all to shoot the moon.',
+  blurb: 'Leave the roses alone and dodge the queen of spades, or dare to take every last one.',
   rules: [
-    'Four players receive 13 cards each. Before play, pass 3 cards left, right, across, then none (repeating).',
-    'The holder of the 2♣ leads the first trick. Players must follow suit if able.',
-    'Hearts cannot be led until a heart or the Q♠ has been played, unless you hold only hearts.',
-    'When "No points on the first trick" is enabled, you cannot play a heart or Q♠ on trick 1 unless you have nothing else.',
-    'Highest card of the led suit wins the trick. Each heart is 1 point and the Q♠ is 13 points.',
-    'Shoot the Moon: take all 13 hearts and the Q♠ in one hand to score 0 while everyone else gets +26.',
-    'When someone reaches the target score (50 or 100) at the end of a hand, the lowest score wins.',
+    'Everyone gets 13 cards. First you pass three of them: to the left in the first hand, then to the right, then across, and in the fourth hand nobody passes. Then it starts over.',
+    'Whoever has the 2♣ opens with it. Play a card of the suit that was led if you have one; otherwise play any card.',
+    'The highest card of the suit that was led takes all four cards and leads the next trick.',
+    'You may not lead a heart until a heart or the Q♠ has been played (hearts are broken), unless you have nothing but hearts.',
+    'Each heart you take is 1 point and the Q♠ is 13 points.',
+    'With “No points in the first trick”, hearts and the Q♠ may not be played on the first trick unless you have nothing else.',
+    'Shooting the moon: take all 13 hearts and the Q♠ in one hand and you get 0 points, while everyone else gets 26.',
+    'When somebody reaches 50 or 100 points at the end of a hand, the lowest score wins.',
   ],
   minPlayers: 4,
   maxPlayers: 4,
@@ -42,31 +47,33 @@ const game: GameDef<HeartsState, HeartsAction, HeartsView, HeartsSettings> = {
   settings: {
     defaults: DEFAULT_SETTINGS,
     parse: parseSettings,
-    summary: (s) => `To ${s.target} pts · ${s.noPointsFirstTrick ? 'no pts 1st trick' : 'pts allowed 1st trick'}`,
+    summary: (s) => `Ends at ${s.target} points · ${s.noPointsFirstTrick ? 'No points' : 'Points allowed'} in the first trick`,
     form(get, set, disabled) {
       return h(
         'div',
         { class: 'settings-form' },
         segmented<50 | 100>(
-          'Play to',
+          'Ends at',
           [
-            { value: 50, text: '50 pts', sub: 'Quick' },
-            { value: 100, text: '100 pts', sub: 'Standard' },
+            { value: 50, text: '50 points', sub: 'Quick' },
+            { value: 100, text: '100 points', sub: 'Standard' },
           ],
           () => get().target,
           (target) => set({ ...get(), target }),
           { disabled },
         ),
         toggle(
-          'No points on the first trick',
+          'No points in the first trick',
           () => get().noPointsFirstTrick,
           (noPointsFirstTrick) => set({ ...get(), noPointsFirstTrick }),
-          { disabled, hint: 'Hearts and Q♠ cannot be played on trick 1 unless forced.' },
+          { disabled, hint: 'Hearts and Q♠ stay in hand unless you have nothing else' },
         ),
       );
     },
   },
   engine,
+  renderHero,
+  renderResults,
   createUI: lazyUI(() => import('./ui').then((m) => m.createUI)),
 };
 

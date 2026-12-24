@@ -110,7 +110,8 @@ start and results screens), ready to split out later. Claude only, one game at a
 - **Teen Patti "Diya Night": done** (24 Dec 2026). Notes under "Teen Patti" below.
 - **Blackjack "Salon 21": done** (24 Dec 2026). Notes under "Blackjack" below.
 - **Least Count "Light Hand": done** (24 Dec 2026). Notes under "Least Count" below.
-- **Next: Hearts**, then Spades, Bluff, Crazy Eights, Go Fish, Solitaire.
+- **Hearts "Thorn Queen": done** (24 Dec 2026). Notes under "Hearts" below.
+- **Next: Spades**, then Bluff, Crazy Eights, Go Fish, Solitaire.
 
 Approved rule decisions, to be done in each game's own pass:
 - Teen Patti: a seen player may not demand a Show against a blind player (done).
@@ -183,6 +184,21 @@ Approved rule decisions, to be done in each game's own pass:
 - `stats` (points history, rounds won, wrong Shows, lightest Show) is only in the view when the match is over.
 - Hard bot: values a hand by how many throws it still needs, and samples rivals' hands before calling Show. About 74% against Normal
   (was 48%), 98% against Easy, about 50% at a table with three Normals. Normal beats Easy 86%. Tests: `tests/least-count-bots.test.ts`.
+
+### Hearts
+
+- Light theme (album page), copied from Least Count's. Four suit inks (hearts rose, diamonds amber, clubs green, spades ink) plus a
+  different plant per suit; the queen of spades is the only dark card.
+- `whyNot` in the engine says in words why a card may not be played. Touch: first tap raises, second tap or the button plays; a mouse
+  click plays at once. A single legal card is raised already.
+- Taps are checked against the current hand: the drawn cards can be one frame older (hand-off in pass & play).
+- `TRICK_DONE_MS` 1.5 s: the trick lies still, then goes to the taker's plate, and only then do the points count there. The hand-off
+  screen waits 1.3 s. `HAND_OVER_MS` 9 s for the pages after a hand.
+- `stats` (points history, queens, clean hands, moons) is only in the view when the match is over.
+- Hard bot: deals the unseen cards at random (respecting shown voids and the cards it passed), plays each legal card out over 90
+  deals with fast bit masks, and also tries shooting the moon. Wins about 80% against three Normals (was 31%, an even share is 25%).
+  Easy now plays sensibly half the time; Normal wins 81% against three Easy. Tests: `tests/hearts-bots.test.ts`.
+- The trick layout, passing slots and name plates are a good start for Spades (copy, no imports).
 
 ### Indian Rummy
 

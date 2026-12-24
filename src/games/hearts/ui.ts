@@ -1,756 +1,512 @@
-/**
- * Hearts UI: 4-seat casino table with fanned hand, center trick area, trick sweep to winner,
- * simultaneous 3-card passing with received-card highlight, heart/QS counters, and canvas hand-over panel.
- */
-import { keysFor, Motion } from '../../cards/anim';
+/** Thorn Queen: the Hearts album page. Layout in layout.ts, artwork in art.ts. */
+import { Motion } from '../../cards/anim';
 import { seatColor } from '../../cards/colors';
 import { CardTable, type BarButton } from '../../cards/controls';
-import { cardLabel, sortHand, suitOf, type Card } from '../../cards/deck';
-import { cardWidth, fan, hitCard, inRect, type Placed, type Pt } from '../../cards/layout';
-import { CARD_RATIO, CREAM, drawCard, drawSeatPlate, drawSuit, feltText, GOLD, pill, roundRect, UI_FONT } from '../../cards/render';
+import { cardLabel, sortHand, suitOf, type Card, type Suit } from '../../cards/deck';
+import { hitCard, type Placed } from '../../cards/layout';
+import { CARD_RATIO, drawCustomCard, type CardOpts } from '../../cards/render';
+import { createCoach } from '../../ui/coach';
+import { h } from '../../ui/dom';
 import type { GameUI, Seat, UICtx } from '../types';
-import { legalPlays, passDirection, passTarget, type HeartsAction, type HeartsSettings, type HeartsView, type PassDir } from './engine';
+import { C, drawArrow, drawBloom, drawPetals, drawPlace, drawSeat, drawSlip, HUD, label, measure, paintAlbum, paintFace, SKIN, TITLE } from './art';
+import { legalPlays, passTarget, whyNot, type HeartsAction, type HeartsSettings, type HeartsView } from './engine';
+import { computeLayout, handStep, pagesLayout, passSpots, trickSpot, type Layout, type Rect } from './layout';
+import { sounds } from './sounds';
 
-const SWEEP_DELAY_MS = 550;
-const RECEIVED_HIGHLIGHT_MS = 4000;
-const SKY = '#38bdf8';
+const FLY_MS = 280;
+const DEAL_GAP = 45;
+/** The finished trick lies still this long, then goes to the page of whoever took it. */
+const SWEEP_AT = 850;
+const SWEEP_MS = 380;
+const POP_MS = 450;
+const DUSK_MS = 1300;
+const WHY_MS = 2600;
+const BLOOM_MS = 1700;
+const PETAL_GAP = 70;
+const COACH = [
+  { title: 'Leave the roses alone', text: 'Every heart you take is 1 point and the queen of spades is 13. The lowest score wins.' },
+  { title: 'Follow the suit', text: 'Play a card of the suit that was led if you have one. The highest card of that suit takes all four cards, and leads the next trick.' },
+  { title: 'Or take them all', text: 'Shooting the moon: take all 13 hearts and the queen in one hand, and everyone else gets 26 points instead of you.' },
+];
+const SUIT_NAME: Record<Suit, string> = { S: 'spade', H: 'heart', D: 'diamond', C: 'club' };
 
-function passFromSeat(seat: Seat, dir: PassDir): Seat {
-  for (let s = 0; s < 4; s++) {
-    if (passTarget(s, dir) === seat) return s;
-  }
-  return seat;
-}
-
-function passLabel(dir: PassDir): string {
-  if (dir === 'left') return '← Pass Left';
-  if (dir === 'right') return 'Pass Right →';
-  if (dir === 'across') return '↑ Pass Across';
-  return 'No Pass';
-}
+const inside = (p: { x: number; y: number }, r: Rect) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
+const mid = (r: Rect, w: number): Placed => ({ x: r.x + r.w / 2, y: r.y + r.h / 2, angle: 0, w });
 
 export function createUI(ctx: UICtx<HeartsAction, HeartsSettings>): GameUI<HeartsView> {
   let view: HeartsView | null = null;
   let viewer: Seat | null = null;
   let canAct = false;
-  let passSelected: Card[] = [];
-  let showLastTrick = false;
+  let toPass: Card[] = [];
+  /** The raised card. */
+  let pick: Card | null = null;
+  let showLast = false;
+  let hand: Card[] = [];
+  let handAt: (Placed & { card: Card })[] = [];
+  let dealStart = -1e9;
+  let trickAt = -1e9;
+  let popped: { seat: Seat; at: number } | null = null;
+  let duskAt = -1e9;
+  let pagesAt = -1e9;
+  let why: { text: string; until: number } | null = null;
+  const calm = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const motion = new Motion(calm ? 0 : FLY_MS);
+  const timers = new Set<ReturnType<typeof setTimeout>>();
 
-  let lastMoves = -1;
-  let lastHandNum = -1;
-  let lastPhase = '';
-  let lastTrickLen = 0;
-  let lastViewer: Seat | null = null;
-
-  let trickDoneAt = 0;
-  let sweepReady = false;
-  let sweepTimer: ReturnType<typeof setTimeout> | null = null;
-
-  let receivedHighlightUntil = 0;
-  let receivedTimer: ReturnType<typeof setTimeout> | null = null;
-  let receivedForHand = -1;
-  let receivedForViewer: Seat | null = null;
-
-  const motion = new Motion(300);
-
-  let handHits: (Placed & { card: Card; legal: boolean })[] = [];
-  let lastTrickBox: { x: number; y: number; w: number; h: number } | null = null;
-
-  const clearTimers = () => {
-    if (sweepTimer) {
-      clearTimeout(sweepTimer);
-      sweepTimer = null;
+  let L: Layout | null = null;
+  let Lkey = '';
+  const seatOfMine = (): Seat => viewer ?? ctx.localSeats[0] ?? 0;
+  const layoutFor = (w: number, ht: number): Layout => {
+    const key = `${w}|${ht}|${seatOfMine()}`;
+    if (!L || key !== Lkey) {
+      L = computeLayout(w, ht, seatOfMine());
+      Lkey = key;
     }
-    if (receivedTimer) {
-      clearTimeout(receivedTimer);
-      receivedTimer = null;
-    }
+    return L;
+  };
+  const later = (ms: number, f: () => void) => {
+    const id = setTimeout(() => {
+      timers.delete(id);
+      f();
+    }, ms);
+    timers.add(id);
+  };
+  const onPages = (v: HeartsView | null) => !!v && (v.phase === 'handOver' || v.phase === 'over');
+  const mayPlay = (): boolean => !!view && canAct && view.turn === seatOfMine() && (view.phase === 'play' || (view.phase === 'trickDone' && hand.length > 0));
+  const mayPass = (): boolean => !!view && canAct && view.phase === 'pass' && !view.passReady[seatOfMine()];
+  /** What lies on the table for the next card: nothing once the trick is complete. */
+  const open = (v: HeartsView) => (v.phase === 'trickDone' ? { trick: [], num: v.trickNum + 1 } : { trick: v.trick, num: v.trickNum });
+  const legalNow = (v: HeartsView): Card[] => {
+    const t = open(v);
+    return legalPlays(hand, t.trick, t.num, v.heartsBroken, v.settings);
   };
 
-  const seatPosFor = (
-    k: number,
-    w: number,
-    cy: number,
-    small: number,
-    scale: number,
-  ): { plate: Pt; fan: Pt } => {
-    const edgePad = Math.max(58, w * 0.14);
-    if (k === 1) {
-      return {
-        plate: { x: edgePad, y: cy + 14 * scale },
-        fan: { x: edgePad, y: cy - small * 0.85 - 10 * scale },
-      };
+  // ------------------------------------------------------------------ drawing
+
+  const face = (g: CanvasRenderingContext2D, c: Card, p: Placed, o: CardOpts = {}, pale = false) =>
+    drawCustomCard(g, pale ? `pale${c}` : c, (k, w, ht) => paintFace(k, c, w, ht, pale), p.x, p.y, p.w, { angle: p.angle, ...o });
+
+  const drawTable = (g: CanvasRenderingContext2D, w: number, ht: number, now: number) => {
+    const v = view;
+    if (!v || w < 80 || ht < 80) return;
+    const l = layoutFor(w, ht);
+    const heartsText = v.heartsBroken ? 'Hearts are broken' : 'Hearts not broken yet';
+    const parts = onPages(v) || v.phase === 'pass' ? [[`Hand ${v.handNum + 1}`, `Ends at ${v.settings.target} points`]] : [[`Hand ${v.handNum + 1}`, `Trick ${v.trickNum + 1} of 13`, heartsText, `Ends at ${v.settings.target}`], [`Hand ${v.handNum + 1}`, `Trick ${v.trickNum + 1} of 13`, heartsText]];
+    const lines = parts.map((p) => p.join('  ·  '));
+    label(g, lines.find((t) => measure(g, t, 14) <= l.info.w) ?? lines[lines.length - 1]!, w / 2, l.info.h / 2, 14, { color: C.page, max: l.info.w });
+    if (onPages(v)) drawPages(g, v, w, ht, now);
+    else drawPlay(g, v, l, now);
+    if (!calm && now < duskAt + DUSK_MS && !onPages(v)) {
+      g.fillStyle = `rgba(42,26,46,${(0.34 * (1 - (now - duskAt) / DUSK_MS)).toFixed(3)})`;
+      g.fillRect(0, 0, w, ht);
     }
-    if (k === 2) {
-      return {
-        plate: { x: w / 2, y: 20 + small * 0.72 + 18 * scale },
-        fan: { x: w / 2, y: 20 + small * 0.35 },
-      };
-    }
-    // k === 3
-    return {
-      plate: { x: w - edgePad, y: cy + 14 * scale },
-      fan: { x: w - edgePad, y: cy - small * 0.85 - 10 * scale },
-    };
+    motion.endFrame();
+    const left = Math.max(
+      motion.remaining(now),
+      why ? why.until - now : 0,
+      calm ? 0 : Math.max(duskAt + DUSK_MS - now, popped ? popped.at + POP_MS - now : 0, onPages(v) ? pagesAt + BLOOM_MS - now : 0),
+    );
+    if (left > 0) table.pc.animate(left + 20);
   };
 
-  const drawHandOverPanel = (g: CanvasRenderingContext2D, v: HeartsView, w: number, h: number) => {
-    const pw = Math.min(w - 20, 380);
-    const ph = 228;
-    const x = (w - pw) / 2;
-    const y = Math.max(18, (h - ph) / 2 - 10);
+  function drawPlay(g: CanvasRenderingContext2D, v: HeartsView, l: Layout, now: number) {
+    const u = l.u;
+    const me = seatOfMine();
+    const passing = v.phase === 'pass';
+    const target = passing ? passTarget(me, v.passDir) : -1;
+    const swept = v.phase === 'trickDone' && now >= trickAt + SWEEP_AT;
+    const landed = v.phase === 'trickDone' && now >= trickAt + SWEEP_AT + (calm ? 0 : SWEEP_MS);
 
-    g.save();
-    roundRect(g, x, y, pw, ph, 14);
-    g.fillStyle = 'rgba(5, 24, 15, 0.94)';
-    g.fill();
-    g.lineWidth = 2;
-    g.strokeStyle = GOLD;
-    g.stroke();
+    // ---- names, scores and petals
+    v.names.forEach((name, s) => {
+      // Points of the finished trick count once its cards have arrived.
+      const wait = v.phase === 'trickDone' && !landed && v.turn === s;
+      const hearts = v.heartsTaken[s]! - (wait ? v.trick.filter((p) => suitOf(p.card) === 'H').length : 0);
+      const queen = v.qsTakenBy === s && !(wait && v.trick.some((p) => p.card === 'QS'));
+      drawSeat(g, l.plates[s]!, u, {
+        name,
+        score: v.scores[s]!,
+        color: seatColor(s),
+        turn: passing ? !v.passReady[s] && s === me : v.phase === 'play' && v.turn === s,
+        note: passing ? (v.passReady[s] ? 'Has passed' : 'Choosing') : null,
+        hearts,
+        queen,
+        pop: popped?.seat === s && !calm ? Math.max(0, 1 - (now - popped.at) / POP_MS) : 0,
+        target: s === target,
+      });
+    });
 
-    const title = v.moonShooter !== null ? 'Shoot the Moon!' : `Hand ${v.handNum + 1} Complete`;
-    g.fillStyle = GOLD;
-    g.font = `800 17px ${UI_FONT}`;
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
-    g.fillText(title, w / 2, y + 24);
+    if (passing) drawPassing(g, v, l, target, now);
+    else drawTrick(g, v, l, swept, now);
 
-    if (v.moonShooter !== null) {
-      g.fillStyle = CREAM;
-      g.font = `600 12px ${UI_FONT}`;
-      g.fillText(`${v.names[v.moonShooter]} took all 26 pts · Others +26`, w / 2, y + 46, pw - 24);
+    // ---- what to do now
+    const loud = mayPlay() || mayPass();
+    if (why && now < why.until) {
+      const size = Math.max(13, 14.5 * u);
+      drawSlip(g, why.text, l.trick.x, l.compact ? l.hand.y - 2 : l.hint.y + l.hint.h / 2, size, l.compact ? l.hand.w : l.hint.w + 6, { bg: C.rose, fg: C.paper });
     } else {
-      g.fillStyle = '#b9c4b5';
-      g.font = `500 12px ${UI_FONT}`;
-      g.fillText(`Target: ${v.settings.target} pts (lowest wins)`, w / 2, y + 46, pw - 24);
+      why = null;
+      drawHint(g, hint(v, me), l, loud);
     }
 
-    const colName = x + 30;
-    const colHand = x + pw - 96;
-    const colTotal = x + pw - 22;
-    const hdrY = y + 70;
+    // ---- my cards
+    const away = passing ? (v.myPassed ?? toPass) : [];
+    const cards = hand.filter((c) => !away.includes(c));
+    const n = cards.length;
+    const step = handStep(l, n);
+    const legal = mayPlay() ? new Set(legalNow(v)) : null;
+    const news = !passing && v.trickNum === 0 && n === 13 && v.myReceived ? v.myReceived : [];
+    const giver = [0, 1, 2, 3].find((s) => passTarget(s, v.passDir) === me)!;
+    const deck: Placed = { x: l.trick.x, y: l.trick.y, angle: 0, w: l.trick.w };
+    handAt = cards.map((c, i) => {
+      const up = c === pick && !!legal;
+      const goal: Placed = { x: l.hand.x + l.hand.w / 2 + (i - (n - 1) / 2) * step, y: l.hand.y + l.lift + (l.handW * CARD_RATIO) / 2 - (up ? l.lift : 0), angle: 0, w: l.handW };
+      const key = `${v.handNum}m:${c}`;
+      if (now < dealStart + 1500) motion.from(key, deck, Math.max(0, dealStart + i * DEAL_GAP - now));
+      else if (news.includes(c)) motion.from(key, mid(l.plates[giver]!, l.handW * 0.6));
+      const p = motion.at(key, goal, now, motion.last(key, now)?.x === goal.x ? 110 : undefined);
+      if (p.x !== deck.x || p.y !== deck.y) face(g, c, p, { highlight: up ? C.rose : news.includes(c) ? C.gold : null }, !!legal && !legal.has(c));
+      return { ...goal, card: c };
+    });
+  }
 
-    g.fillStyle = '#9db3a3';
-    g.font = `700 11px ${UI_FONT}`;
-    g.textAlign = 'left';
-    g.fillText('Player', colName, hdrY);
-    g.textAlign = 'right';
-    g.fillText('Hand', colHand, hdrY);
-    g.fillText('Total', colTotal, hdrY);
+  function drawPassing(g: CanvasRenderingContext2D, v: HeartsView, l: Layout, target: Seat, now: number) {
+    const spots = passSpots(l);
+    const done = v.myPassed;
+    const cards = done ?? toPass;
+    const t = l.trick;
+    const half = (t.w * CARD_RATIO) / 2;
+    spots.forEach((s, i) => {
+      drawPlace(g, s.x, s.y, t.w, !done && i === cards.length);
+      const c = cards[i];
+      if (c) face(g, c, motion.at(`${v.handNum}m:${c}`, { ...s, angle: 0, w: t.w }, now));
+    });
+    const plate = l.plates[target]!;
+    const top = (l.trickBox.y + t.y - half) / 2;
+    const size = Math.max(12.5, 14 * l.u);
+    const text = `For ${v.names[target]}`;
+    const tw = Math.min(t.dx * 2, measure(g, text, size));
+    const ax = t.x - (tw + 30) / 2;
+    label(g, text, ax + 34, top, size, { align: 'left', max: tw });
+    drawArrow(g, ax + 10, top, 22, Math.atan2(plate.y + plate.h / 2 - top, plate.x + plate.w / 2 - ax - 10));
+  }
 
-    g.strokeStyle = 'rgba(232,182,76,0.28)';
-    g.lineWidth = 1;
-    g.beginPath();
-    g.moveTo(x + 16, hdrY + 11);
-    g.lineTo(x + pw - 16, hdrY + 11);
-    g.stroke();
-
-    const rowH = 30;
-    const bestScore = Math.min(...v.scores);
-    for (let s = 0; s < 4; s++) {
-      const ry = hdrY + 26 + s * rowH;
-      const delta = v.handDelta ? v.handDelta[s]! : 0;
-      const isMoon = v.moonShooter === s;
-      const isLeader = v.scores[s] === bestScore;
-
-      g.beginPath();
-      g.arc(x + 18, ry, 5, 0, Math.PI * 2);
-      g.fillStyle = seatColor(s);
-      g.fill();
-
-      g.textAlign = 'left';
-      g.fillStyle = CREAM;
-      g.font = `${isLeader ? 700 : 600} 13px ${UI_FONT}`;
-      const label = (v.names[s] ?? `P${s + 1}`) + (v.qsTakenBy === s ? ' ♠Q' : '');
-      g.fillText(label, colName, ry, pw - 150);
-
-      g.textAlign = 'right';
-      g.fillStyle = isMoon ? '#34d399' : delta >= 13 ? '#fb7185' : delta === 0 ? '#a3e635' : CREAM;
-      g.font = `700 13px ${UI_FONT}`;
-      g.fillText(`+${delta}`, colHand, ry);
-
-      g.fillStyle = v.scores[s]! >= v.settings.target ? '#fb7185' : GOLD;
-      g.font = `700 13px ${UI_FONT}`;
-      g.fillText(String(v.scores[s]), colTotal, ry);
-    }
-
-    g.fillStyle = '#9db3a3';
-    g.font = `500 11.5px ${UI_FONT}`;
-    g.textAlign = 'center';
-    g.fillText('Tap Next hand or wait a moment…', w / 2, y + ph - 16);
-    g.restore();
-  };
-
-  const drawLastTrickOverlay = (g: CanvasRenderingContext2D, v: HeartsView, w: number, h: number, cw: number) => {
-    if (!v.lastTrick) {
-      lastTrickBox = null;
+  function drawTrick(g: CanvasRenderingContext2D, v: HeartsView, l: Layout, swept: boolean, now: number) {
+    const me = seatOfMine();
+    if (showLast && v.lastTrick) {
+      for (const p of v.lastTrick.plays) face(g, p.card, { ...trickSpot(l, (p.seat - me + 4) % 4), angle: 0, w: l.trick.w }, { highlight: p.seat === v.lastTrick.winner ? C.gold : null });
       return;
     }
-    const cardW = Math.min(62, Math.max(40, Math.round(cw * 0.84)));
-    const gap = Math.max(8, Math.round(cardW * 0.18));
-    const pw = Math.min(w - 20, cardW * 4 + gap * 3 + 36);
-    const ph = cardW * CARD_RATIO + 82;
-    const x = (w - pw) / 2;
-    const y = Math.max(16, (h - ph) / 2 - 20);
-    lastTrickBox = { x, y, w: pw, h: ph };
-
-    g.save();
-    roundRect(g, x, y, pw, ph, 14);
-    g.fillStyle = 'rgba(5, 24, 15, 0.94)';
-    g.fill();
-    g.lineWidth = 2;
-    g.strokeStyle = GOLD;
-    g.stroke();
-
-    g.fillStyle = GOLD;
-    g.font = `700 13px ${UI_FONT}`;
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
-    g.fillText(`Last Trick · Won by ${v.names[v.lastTrick.winner]}`, w / 2, y + 20, pw - 24);
-
-    const totalW = cardW * 4 + gap * 3;
-    const x0 = w / 2 - totalW / 2 + cardW / 2;
-    const cardY = y + 36 + (cardW * CARD_RATIO) / 2;
-    v.lastTrick.plays.forEach((p, idx) => {
-      const cx = x0 + idx * (cardW + gap);
-      const isWin = p.seat === v.lastTrick!.winner;
-      drawCard(g, p.card, cx, cardY, cardW, { highlight: isWin ? GOLD : null });
-      g.fillStyle = isWin ? GOLD : CREAM;
-      g.font = `${isWin ? 700 : 500} 11px ${UI_FONT}`;
-      g.textAlign = 'center';
-      g.fillText(v.names[p.seat] ?? `P${p.seat + 1}`, cx, cardY + (cardW * CARD_RATIO) / 2 + 14, cardW + 6);
+    if (swept && calm) return;
+    const page = mid(l.plates[v.turn]!, l.trick.w * 0.3);
+    v.trick.forEach((p) => {
+      const key = `${v.handNum}t:${p.card}`;
+      const home: Placed = { ...trickSpot(l, (p.seat - me + 4) % 4), angle: 0, w: l.trick.w };
+      motion.handoff(`${v.handNum}m:${p.card}`, key, now);
+      if (p.seat !== me) motion.from(key, mid(l.plates[p.seat]!, l.trick.w * 0.6));
+      const at = motion.at(key, swept ? page : home, now, swept ? SWEEP_MS : undefined);
+      if (swept && at.x === page.x && at.y === page.y) return;
+      face(g, p.card, at, { highlight: v.phase === 'trickDone' && p.seat === v.turn && !swept ? C.gold : null });
     });
+  }
 
-    g.fillStyle = '#9db3a3';
-    g.font = `500 11px ${UI_FONT}`;
-    g.fillText('Tap to close', w / 2, y + ph - 12);
-    g.restore();
-  };
-
-  const draw = (g: CanvasRenderingContext2D, w: number, h: number, now: number) => {
-    const v = view;
-    if (!v) return;
-
-    const me = viewer ?? ctx.localSeats[0] ?? 0;
-    const cw = cardWidth(w, h, 0.92);
-    const small = Math.round(cw * 0.45);
-    const tcw = Math.round(cw * 0.82);
-    const scale = Math.max(0.88, Math.min(1, w / 420));
-
-    const handY = h - (cw * CARD_RATIO) / 2 - cw * 0.34 - 8;
-    const myPlateY = handY - cw * CARD_RATIO * 0.5 - 28 * scale;
-    const topPlateBottom = 20 + small * 0.72 + 18 * scale + 22 * scale;
-    const cy = Math.max(122, Math.min(h * 0.4, (topPlateBottom + myPlateY - 24 * scale) / 2));
-
-    // Top-left & top-right HUD pills (always >= 11px, clear of top fan)
-    const hudSize = Math.max(11, Math.round(11.5 * scale));
+  function hint(v: HeartsView, me: Seat): string {
+    if (showLast && v.lastTrick) return `Last trick, taken by ${v.names[v.lastTrick.winner]}`;
     if (v.phase === 'pass') {
-      pill(g, passLabel(v.passDir), Math.max(52, w * 0.13), 18, { size: hudSize, border: 'rgba(232,182,76,0.45)' });
-      pill(g, `Hand ${v.handNum + 1}`, w - Math.max(46, w * 0.11), 18, { size: hudSize });
-    } else if (v.phase !== 'over') {
-      pill(g, `Trick ${v.trickNum + 1}/13`, Math.max(52, w * 0.13), 18, { size: hudSize });
-      pill(g, v.heartsBroken ? '♥ Broken' : '♥ Safe', w - Math.max(48, w * 0.12), 18, {
-        size: hudSize,
-        fg: v.heartsBroken ? '#fda4af' : '#b9c4b5',
-        border: v.heartsBroken ? 'rgba(251,113,133,0.6)' : undefined,
-      });
+      if (mayPass()) return toPass.length === 3 ? 'Press Pass, or tap a card to take it back' : `Choose ${3 - toPass.length} ${toPass.length ? 'more ' : ''}${toPass.length === 2 ? 'card' : 'cards'} for ${v.names[passTarget(me, v.passDir)]}`;
+      const late = v.names.filter((_, s) => !v.passReady[s]);
+      return `Waiting for ${late.length === 1 ? late[0] : `${late.length} players`}`;
     }
-
-    // Opponents (seats relative to `me` clockwise: 1=left, 2=top, 3=right)
-    const seatGeo: Record<number, { plate: Pt; fan: Pt }> = {
-      [me]: { plate: { x: w / 2, y: myPlateY }, fan: { x: w / 2, y: handY } },
-    };
-    const centerOrigin: Placed = { x: w / 2, y: cy, angle: 0, w: small };
-
-    for (let k = 1; k <= 3; k++) {
-      const s = (me + k) % 4;
-      const geo = seatPosFor(k, w, cy, small, scale);
-      seatGeo[s] = geo;
-
-      const hand = v.hands[s]!;
-      const count = typeof hand === 'number' ? hand : hand.length;
-      const maxOppSpan = k === 2 ? Math.min(w * 0.34, 150) : Math.min(w * 0.24, 108);
-      const places = fan(count, geo.fan.x, geo.fan.y, small, maxOppSpan);
-      const keys =
-        typeof hand === 'number'
-          ? places.map((_, i) => `o:${v.handNum}:${s}:${i}`)
-          : keysFor(hand, `o:${v.handNum}:${s}:`);
-      places.forEach((p, i) => {
-        motion.from(keys[i]!, centerOrigin, lastMoves < 0 ? i * 25 : 0);
-        const q = motion.at(keys[i]!, p, now);
-        drawCard(g, typeof hand === 'number' ? null : hand[i]!, q.x, q.y, q.w, { angle: q.angle });
-      });
-
-      const active =
-        v.phase === 'pass'
-          ? !v.passReady[s]
-          : (v.phase === 'play' || v.phase === 'trickDone') && v.turn === s;
-      const qsTag = v.qsTakenBy === s ? ' ♠Q' : '';
-      const sub =
-        v.phase === 'pass'
-          ? `${v.scores[s]} pts · ${v.passReady[s] ? 'Ready' : 'Choosing…'}`
-          : `${v.scores[s]} pts · ♥${v.heartsTaken[s]}${qsTag}`;
-
-      drawSeatPlate(
-        g,
-        {
-          name: v.names[s] ?? `P${s + 1}`,
-          color: seatColor(s),
-          sub,
-          active,
-          badge: v.qsTakenBy === s ? 'Q♠' : undefined,
-          bot: ctx.players[s]?.kind === 'bot',
-        },
-        geo.plate.x,
-        geo.plate.y,
-        scale,
-      );
+    if (v.phase === 'trickDone') {
+      const pts = v.trick.reduce((a, p) => a + (suitOf(p.card) === 'H' ? 1 : p.card === 'QS' ? 13 : 0), 0);
+      return `${v.names[v.turn]} takes ${pts ? `${pts} ${pts === 1 ? 'point' : 'points'}` : 'the trick, no points'}`;
     }
+    if (!mayPlay()) return v.trick.length ? `${v.names[v.turn]} is choosing` : `${v.names[v.turn]} leads`;
+    if (!v.trick.length) {
+      if (v.trickNum === 0) return `You open the hand with ${cardLabel('2C')}`;
+      return v.heartsBroken ? 'You lead: play any card' : 'You lead: any card but a heart';
+    }
+    const led = suitOf(v.trick[0]!.card)!;
+    return hand.some((c) => suitOf(c) === led) ? `Your turn: play a ${SUIT_NAME[led]}` : `No ${SUIT_NAME[led]}s: play ${v.trickNum === 0 && v.settings.noPointsFirstTrick ? 'something else' : 'anything'}`;
+  }
 
-    // Center Trick area
-    const offX = Math.max(tcw * 0.88, Math.min(64, w * 0.14));
-    const offY = Math.max(tcw * 0.72, Math.min(54, h * 0.095));
-    const trickSlot = (s: Seat): Placed => {
-      const k = (s - me + 4) % 4;
-      if (k === 0) return { x: w / 2, y: cy + offY, angle: 0, w: tcw };
-      if (k === 1) return { x: w / 2 - offX, y: cy, angle: 0, w: tcw };
-      if (k === 2) return { x: w / 2, y: cy - offY, angle: 0, w: tcw };
-      return { x: w / 2 + offX, y: cy, angle: 0, w: tcw };
-    };
+  function drawHint(g: CanvasRenderingContext2D, text: string, l: Layout, loud: boolean) {
+    const r = l.hint;
+    const size = Math.max(13, 15 * l.u);
+    const rows = [text];
+    if (l.compact && measure(g, text, size) > r.w) {
+      const words = text.split(' ');
+      const cut = (i: number) => [words.slice(0, i).join(' '), words.slice(i).join(' ')];
+      const wide = (i: number) => Math.max(...cut(i).map((t) => measure(g, t, size)));
+      let at = 1;
+      for (let i = 2; i < words.length; i++) if (wide(i) < wide(at)) at = i;
+      rows.splice(0, 1, ...cut(at));
+    }
+    const lines = rows.filter(Boolean);
+    lines.forEach((t, i) => label(g, t, r.x + r.w / 2, r.y + r.h / 2 + (i - (lines.length - 1) / 2) * size * 1.15, size, { weight: loud ? 800 : 700, color: loud ? C.wineHi : C.dim, max: r.w }));
+  }
 
-    if (v.phase === 'pass') {
-      const myPassed = viewer !== null ? v.myPassed : null;
-      if (myPassed && myPassed.length > 0) {
-        const places = fan(myPassed.length, w / 2, cy, tcw * 0.9, tcw * 3, { arc: 0.25 });
-        places.forEach((p, i) => {
-          const c = myPassed[i]!;
-          const key = `passed:${v.handNum}:${c}`;
-          motion.handoff(`me:${v.handNum}:${c}#0`, key, now);
-          const q = motion.at(key, p, now);
-          drawCard(g, c, q.x, q.y, q.w, { angle: q.angle, highlight: GOLD });
-        });
-        feltText(g, `Passed 3 ${v.passDir} · Waiting for others…`, w / 2, cy + (tcw * CARD_RATIO) / 2 + 18, {
-          size: Math.max(11.5, Math.round(13 * scale)),
-          color: CREAM,
-          maxWidth: w * 0.7,
-        });
-      } else {
-        feltText(g, `Choose 3 cards to pass ${v.passDir}`, w / 2, cy, {
-          size: Math.max(12, Math.round(14 * scale)),
-          color: GOLD,
-          maxWidth: w * 0.65,
-        });
+  /** After a hand: one strip of the album per player, with what they had to press. */
+  function drawPages(g: CanvasRenderingContext2D, v: HeartsView, w: number, ht: number, now: number) {
+    const P = pagesLayout(w, ht);
+    const t = calm ? 1e9 : now - pagesAt;
+    const moon = v.moonShooter;
+    if (moon !== null) {
+      g.save();
+      g.beginPath();
+      g.rect(3, 23, w - 6, ht - 26);
+      g.clip();
+      drawBloom(g, w, ht, Math.min(1, t / BLOOM_MS));
+      g.restore();
+    }
+    const raw = v.heartsTaken.map((n, s) => n + (v.qsTakenBy === s ? 13 : 0));
+    const title = moon !== null ? `${v.names[moon]} shot the moon` : `Hand ${v.handNum + 1} is over`;
+    const final = Math.max(...v.scores) >= v.settings.target;
+    const clean = raw.filter((n) => n === 0).length;
+    const sub = moon !== null ? 'All 26 points in one hand: everyone else gets 26' : final ? `${v.settings.target} points reached, the lowest score wins` : clean ? 'A clean page: no points this hand' : 'Everybody picked something this time';
+    const size = Math.min(34, P.head.h * 0.52);
+    const hx = w / 2;
+    if (moon !== null) {
+      g.font = `700 ${size}px ${TITLE}`;
+      const bw = Math.min(P.head.w, Math.max(g.measureText(title).width, measure(g, sub, Math.min(16, P.head.h * 0.27))) + 28);
+      g.fillStyle = C.paper;
+      g.fillRect(hx - bw / 2, P.head.y, bw, P.head.h);
+      g.strokeStyle = C.gold;
+      g.lineWidth = 1.5;
+      g.strokeRect(hx - bw / 2 + 2, P.head.y + 2, bw - 4, P.head.h - 4);
+    }
+    label(g, title, hx, P.head.y + P.head.h * 0.34, size, { font: TITLE, color: C.wine, max: P.head.w - 16 });
+    label(g, sub, hx, P.head.y + P.head.h * 0.76, Math.min(16, P.head.h * 0.27), { color: C.dim, max: P.head.w - 16 });
+    const best = Math.min(...v.scores);
+    P.rows.forEach((r, s) => {
+      const u = P.u;
+      const lead = v.scores[s] === best;
+      if (lead) {
+        g.fillStyle = C.gold;
+        g.fillRect(r.x - 2, r.y - 2, r.w + 4, r.h + 4);
       }
-    } else if (v.trick.length > 0) {
-      const isDone = v.phase === 'trickDone';
-      const winner = v.turn;
-      const sweeping = isDone && sweepReady;
-      const winGeo = seatGeo[winner]!;
-
-      v.trick.forEach((play, idx) => {
-        const key = `trick:${v.handNum}:${v.trickNum}:${play.seat}:${play.card}`;
-        if (play.seat === me) {
-          motion.handoff(`me:${v.handNum}:${play.card}#0`, key, now);
-        } else {
-          const og = seatGeo[play.seat]!;
-          motion.from(key, { x: og.fan.x, y: og.fan.y, angle: 0, w: small });
-        }
-        const target: Placed = sweeping
-          ? { x: winGeo.plate.x, y: winGeo.plate.y, angle: 0, w: Math.round(tcw * 0.52) }
-          : trickSlot(play.seat);
-        const q = motion.at(key, target, now, sweeping ? 360 : 260);
-        const isWinnerCard = isDone && play.seat === winner && !sweeping;
-        drawCard(g, play.card, q.x, q.y, q.w, {
-          angle: q.angle,
-          highlight: isWinnerCard ? GOLD : null,
-          alpha: sweeping ? Math.max(0.25, 1 - (now - trickDoneAt - SWEEP_DELAY_MS) / 480) : 1,
-        });
-        if (idx === 0 && !sweeping) {
-          // Subtle lead indicator dot
-          g.save();
-          g.beginPath();
-          g.arc(q.x - q.w * 0.32, q.y - (q.w * CARD_RATIO) * 0.42, 3.5, 0, Math.PI * 2);
-          g.fillStyle = GOLD;
-          g.fill();
-          g.restore();
-        }
-      });
-
-      if (isDone && !sweeping) {
-        const pts = v.trick.reduce((a, p) => a + (suitOf(p.card) === 'H' ? 1 : p.card === 'QS' ? 13 : 0), 0);
-        const msg = `${v.names[winner]} wins${pts > 0 ? ` (+${pts} pts)` : ''}`;
-        pill(g, msg, w / 2, cy + offY + (tcw * CARD_RATIO) / 2 + 18, {
-          size: Math.max(11, Math.round(12 * scale)),
-          border: GOLD,
-          fg: GOLD,
-        });
-      }
-    }
-
-    // My hand (fanned at bottom)
-    const mine = v.hands[me];
-    const hand = Array.isArray(mine) ? sortHand(mine) : [];
-    const showPlayLegality = canAct && (v.phase === 'play' || (v.phase === 'trickDone' && v.turn === me));
-    const legalList = showPlayLegality
-      ? legalPlays(
-          hand,
-          v.phase === 'trickDone' ? [] : v.trick,
-          v.phase === 'trickDone' ? v.trickNum + 1 : v.trickNum,
-          v.heartsBroken,
-          v.settings,
-        )
-      : hand;
-    const legalSet = new Set(legalList);
-
-    const showReceived =
-      v.phase === 'play' &&
-      v.trickNum === 0 &&
-      viewer === me &&
-      receivedForHand === v.handNum &&
-      receivedForViewer === viewer &&
-      v.myReceived !== null &&
-      now < receivedHighlightUntil;
-    const receivedSet = new Set(showReceived && v.myReceived ? v.myReceived : []);
-
-    const places = fan(hand.length, w / 2, handY, cw, w - 18, { arc: 0.55 });
-    const keys = keysFor(hand, `me:${v.handNum}:`);
-    const passFrom = passFromSeat(me, v.passDir);
-    const dealOrigin: Placed = { x: w / 2, y: cy, angle: 0, w: cw * 0.7 };
-    const passOrigin: Placed = seatGeo[passFrom]
-      ? { x: seatGeo[passFrom]!.fan.x, y: seatGeo[passFrom]!.fan.y, angle: 0, w: small }
-      : dealOrigin;
-
-    handHits = [];
-    places.forEach((p, i) => {
-      const c = hand[i]!;
-      const isSelected = v.phase === 'pass' && passSelected.includes(c);
-      const isReceived = receivedSet.has(c);
-      const isLegal = !showPlayLegality || legalSet.has(c);
-      const lift = isSelected ? cw * 0.26 : isReceived && !showPlayLegality ? cw * 0.1 : 0;
-
-      const fromPass = v.phase === 'play' && v.trickNum === 0 && v.myReceived?.includes(c);
-      motion.from(keys[i]!, fromPass ? passOrigin : dealOrigin, lastMoves < 0 ? i * 30 : 0);
-      const q = motion.at(keys[i]!, { ...p, y: p.y - lift }, now);
-
-      drawCard(g, c, q.x, q.y, q.w, {
-        angle: q.angle,
-        highlight: isSelected ? GOLD : isReceived ? SKY : null,
-        dim: showPlayLegality && !isLegal,
-      });
-      handHits.push({ ...q, card: c, legal: isLegal });
+      g.fillStyle = C.paper;
+      g.fillRect(r.x, r.y, r.w, r.h);
+      g.strokeStyle = C.wine;
+      g.lineWidth = 1.2;
+      g.strokeRect(r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1);
+      g.fillStyle = seatColor(s);
+      g.fillRect(r.x + 1, r.y + 1, 6 * u, r.h - 2);
+      const x = r.x + 14 * u;
+      const right = r.x + r.w - 10 * u;
+      const y1 = r.y + r.h * 0.29;
+      const y2 = r.y + r.h * 0.7;
+      const delta = v.handDelta?.[s] ?? 0;
+      const sideW = 82 * u;
+      label(g, v.names[s]!, x, y1, 15.5 * u, { align: 'left', weight: 800, max: r.w - sideW - 20 * u });
+      const shown = Math.max(0, Math.floor(t / PETAL_GAP));
+      const settled = shown >= 14;
+      if (raw[s] === 0) label(g, moon !== null ? 'Took nothing' : 'Clean page', x, y2, 14 * u, { align: 'left', color: C.stem });
+      else drawPetals(g, x, y2, r.w - sideW - 26 * u, 14.5 * u, Math.min(shown, v.heartsTaken[s]!), v.qsTakenBy === s && settled);
+      if (!settled) return;
+      label(g, `+${delta}`, right, y1 + 1, 24 * u, { align: 'right', font: TITLE, color: delta ? C.wineHi : C.stem });
+      label(g, `${v.scores[s]} in all`, right, y2 + 1, 13.5 * u, { align: 'right', color: lead ? C.ink : C.dim });
     });
+  }
 
-    // My plate
-    const myActive =
-      v.phase === 'pass'
-        ? !v.passReady[me]
-        : (v.phase === 'play' || v.phase === 'trickDone') && v.turn === me;
-    const myQs = v.qsTakenBy === me ? ' ♠Q' : '';
-    const mySub =
-      v.phase === 'pass'
-        ? `${v.scores[me]} pts · ${v.passReady[me] ? 'Ready' : 'Pass 3'}`
-        : `${v.scores[me]} pts · ♥${v.heartsTaken[me]}${myQs}`;
-    drawSeatPlate(
-      g,
-      {
-        name: v.names[me] ?? 'You',
-        color: seatColor(me),
-        sub: mySub,
-        active: myActive && v.phase !== 'over',
-        badge: v.qsTakenBy === me ? 'Q♠' : undefined,
-        bot: ctx.players[me]?.kind === 'bot',
-      },
-      w / 2,
-      myPlateY,
-      scale,
-    );
+  // ------------------------------------------------------------------ table, touch and buttons
 
-    // Small decorative heart icon near received highlight banner if active
-    if (showReceived && v.myReceived) {
-      pill(g, `Received: ${v.myReceived.map(cardLabel).join(' ')}`, w / 2, myPlateY - 26 * scale, {
-        size: Math.max(11, Math.round(11.5 * scale)),
-        fg: SKY,
-        border: SKY,
-      });
-    } else if (v.phase === 'play' && canAct) {
-      const hint =
-        v.trickNum === 0 && v.trick.length === 0 && legalSet.has('2C')
-          ? 'Lead 2♣ to start the hand'
-          : 'Tap a card to play';
-      feltText(g, hint, w / 2, myPlateY - 25 * scale, {
-        size: Math.max(11.5, Math.round(12.5 * scale)),
-        color: GOLD,
-      });
-    }
+  const table = new CardTable(ctx.mount, drawTable, { skin: SKIN, drawStatic: (g, w, ht) => w >= 80 && ht >= 80 && paintAlbum(g, w, ht, layoutFor(w, ht), onPages(view)) });
+  Promise.all([document.fonts?.load(`700 24px ${TITLE}`), ...[500, 700, 800].map((k) => document.fonts?.load(`${k} 14px ${HUD}`))]).then(
+    () => table.pc.redraw(),
+    () => undefined,
+  );
+  const coach = createCoach(table.pc.box, 'cg.hearts.coach', COACH);
+  table.pc.box.append(h('button', { class: 'tq-tips', text: '?', attrs: { type: 'button', 'aria-label': 'Show the tips', title: 'Tips' }, on: { click: coach.show } }));
 
-    // Small hearts indicator legend in bottom-left when hearts are broken? Keep canvas clean; already in top-right pill.
-    if (v.phase === 'play' && v.heartsBroken && v.trick.length === 0 && v.turn === me && canAct) {
-      drawSuit(g, 'H', w / 2 - 74 * scale, myPlateY - 25 * scale, 11 * scale);
-    }
-
-    // Overlays
-    if (v.phase === 'handOver') {
-      drawHandOverPanel(g, v, w, h);
-    } else if (showLastTrick && v.lastTrick) {
-      drawLastTrickOverlay(g, v, w, h, cw);
-    }
-
-    motion.endFrame();
-    if (motion.busy(now)) table.pc.animate(motion.remaining(now));
-  };
-
-  const table = new CardTable(ctx.mount, draw);
-
-  const submitPass = () => {
-    if (!canAct || !view || view.phase !== 'pass' || passSelected.length !== 3) return;
-    ctx.act({ t: 'pass', cards: passSelected.slice() });
-    passSelected = [];
-    ctx.sound('click');
-  };
-
-  const clearPass = () => {
-    if (passSelected.length === 0) return;
-    passSelected = [];
-    ctx.sound('click');
+  const refresh = () => {
     updateBar();
     table.pc.redraw();
   };
-
-  const updateBar = () => {
+  const refuse = (text: string) => {
+    why = { text, until: performance.now() + WHY_MS };
+    sounds.no();
+    refresh();
+  };
+  const play = (c: Card | null = pick) => {
     const v = view;
-    if (!v || v.phase === 'over') {
-      table.bar.set([]);
-      return;
-    }
-    const buttons: BarButton[] = [];
+    if (!v || !c || !mayPlay()) return;
+    const t = open(v);
+    const no = whyNot(hand, c, t.trick, t.num, v.heartsBroken, v.settings);
+    if (no) return refuse(no);
+    ctx.act({ t: 'play', card: c });
+  };
+  const pass = () => {
+    if (mayPass() && toPass.length === 3) ctx.act({ t: 'pass', cards: toPass.slice() });
+  };
+  const togglePass = (c: Card) => {
+    if (toPass.includes(c)) toPass = toPass.filter((k) => k !== c);
+    else if (toPass.length === 3) return refuse('Three are enough: tap one to take it back');
+    else toPass = [...toPass, c];
+    sounds.pick();
+    refresh();
+  };
+  /** Fingers are bigger than cards: the first tap raises a card, the second one plays it. */
+  const tap = (c: Card, sure: boolean) => {
+    const v = view!;
+    why = null;
+    showLast = false;
+    if (sure || pick === c) return play(c);
+    const t = open(v);
+    const no = whyNot(hand, c, t.trick, t.num, v.heartsBroken, v.settings);
+    if (no) return refuse(no);
+    pick = c;
+    sounds.pick();
+    refresh();
+  };
 
+  function updateBar() {
+    const v = view;
+    if (!v || !canAct || v.phase === 'over') return table.bar.set([]);
     if (v.phase === 'handOver') {
-      if (canAct) {
-        const finalHand = Math.max(...v.scores) >= v.settings.target;
-        buttons.push({
-          label: finalHand ? 'See final results' : 'Next hand',
-          primary: true,
-          onClick: () => ctx.act({ t: 'next' }),
-        });
-      }
-      table.bar.set(buttons);
-      return;
+      const final = Math.max(...v.scores) >= v.settings.target;
+      return table.bar.set([{ label: final ? 'See the result' : 'Next hand', primary: true, hint: 'Enter', onClick: () => ctx.act({ t: 'next' }) }]);
     }
-
-    if (v.phase === 'pass') {
-      if (canAct) {
-        if (passSelected.length === 3) {
-          buttons.push({
-            label: `Pass 3 ${v.passDir}`,
-            primary: true,
-            onClick: submitPass,
-          });
-        } else {
-          const left = 3 - passSelected.length;
-          buttons.push({
-            label: `Pick ${left} card${left === 1 ? '' : 's'} to pass ${v.passDir}`,
-            disabled: true,
-            onClick: () => undefined,
-          });
-        }
-        if (passSelected.length > 0) {
-          buttons.push({ label: 'Clear', onClick: clearPass });
-        }
-      } else {
-        buttons.push({
-          label: `Waiting for others to pass (${passDirection(v.handNum)})…`,
-          disabled: true,
-          onClick: () => undefined,
-        });
-      }
-      table.bar.set(buttons);
-      return;
+    if (mayPass()) {
+      const full = toPass.length === 3;
+      return table.bar.set([{ label: full ? `Pass to ${v.names[passTarget(seatOfMine(), v.passDir)]}` : `Pass (${toPass.length} of 3 chosen)`, primary: full, disabled: !full, hint: full ? 'Enter' : undefined, onClick: pass }]);
     }
-
-    // play / trickDone
-    if (canAct) {
-      const me = viewer ?? 0;
-      const mine = v.hands[me];
-      const hand = Array.isArray(mine) ? mine : [];
-      if (v.phase === 'play' && v.trickNum === 0 && v.trick.length === 0 && hand.includes('2C')) {
-        buttons.push({
-          label: 'Lead 2♣',
-          primary: true,
-          onClick: () => {
-            if (canAct) ctx.act({ t: 'play', card: '2C' });
-          },
-        });
-      } else {
-        buttons.push({
-          label: 'Tap a card to play',
-          disabled: true,
-          onClick: () => undefined,
-        });
-      }
-    }
-    if (v.lastTrick) {
+    if (!mayPlay()) return table.bar.set([]);
+    const buttons: BarButton[] = [{ label: pick ? `Play ${cardLabel(pick)}` : 'Choose a card', primary: !!pick, disabled: !pick, hint: pick ? 'Enter' : undefined, onClick: () => play() }];
+    if (v.lastTrick && v.phase === 'play')
       buttons.push({
-        label: showLastTrick ? 'Hide last trick' : 'Last trick',
+        label: showLast ? 'Back' : 'Last trick',
+        hint: 'L',
         onClick: () => {
-          showLastTrick = !showLastTrick;
-          ctx.sound('click');
-          updateBar();
-          table.pc.redraw();
+          showLast = !showLast;
+          refresh();
         },
       });
-    }
     table.bar.set(buttons);
-  };
+  }
 
   const onDown = (e: PointerEvent) => {
     const v = view;
-    if (!v) return;
+    if (!v || !L || onPages(v)) return;
     const p = table.pc.point(e);
+    const i = hitCard(handAt, p, 5);
+    // The picture may be one frame older than the hand.
+    if (i >= 0 && !hand.includes(handAt[i]!.card)) return;
+    if (mayPass()) {
+      const spot = passSpots(L).findIndex((s) => inside(p, { x: s.x - L!.trick.w / 2, y: s.y - (L!.trick.w * CARD_RATIO) / 2, w: L!.trick.w, h: L!.trick.w * CARD_RATIO }));
+      if (spot >= 0 && toPass[spot]) togglePass(toPass[spot]!);
+      else if (i >= 0) togglePass(handAt[i]!.card);
+    } else if (mayPlay() && i >= 0) tap(handAt[i]!.card, e.pointerType === 'mouse');
+  };
+  const onMove = (e: PointerEvent) => {
+    if (e.pointerType !== 'mouse' || !mayPlay()) return;
+    const i = hitCard(handAt, table.pc.point(e), 5);
+    const c = i >= 0 ? handAt[i]!.card : null;
+    table.pc.canvas.style.cursor = c ? 'pointer' : '';
+    if (!c || c === pick || !legalNow(view!).includes(c)) return;
+    pick = c;
+    refresh();
+  };
+  table.pc.canvas.addEventListener('pointerdown', onDown);
+  table.pc.canvas.addEventListener('pointermove', onMove);
 
-    if (showLastTrick && lastTrickBox) {
-      if (inRect(p, lastTrickBox.x, lastTrickBox.y, lastTrickBox.w, lastTrickBox.h)) {
-        showLastTrick = false;
-        ctx.sound('click');
-        updateBar();
-        table.pc.redraw();
-        return;
-      }
-    }
+  const onKey = (e: KeyboardEvent) => {
+    const v = view;
+    if (!canAct || !v || !coach.el.hidden || document.querySelector('.modal')) return;
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey) return;
+    const k = e.key;
+    if (k === 'Enter' && tag !== 'BUTTON') {
+      if (v.phase === 'handOver') ctx.act({ t: 'next' });
+      else if (mayPass()) pass();
+      else play();
+    } else if ((k === 'ArrowLeft' || k === 'ArrowRight') && mayPlay()) {
+      const legal = legalNow(v);
+      const i = pick ? legal.indexOf(pick) : k === 'ArrowRight' ? -1 : legal.length;
+      pick = legal[(i + (k === 'ArrowRight' ? 1 : legal.length - 1)) % legal.length] ?? null;
+      refresh();
+    } else if (k.toLowerCase() === 'l' && mayPlay() && v.lastTrick && v.phase === 'play') {
+      showLast = !showLast;
+      refresh();
+    } else return;
+    e.preventDefault();
+  };
+  window.addEventListener('keydown', onKey);
 
-    if (!canAct) return;
-    const idx = hitCard(handHits, p);
-    if (idx < 0) return;
-    const hit = handHits[idx]!;
+  // ------------------------------------------------------------------ what changed since the last view
 
-    if (v.phase === 'pass') {
-      const pos = passSelected.indexOf(hit.card);
-      if (pos >= 0) {
-        passSelected.splice(pos, 1);
-        ctx.sound('click');
-      } else if (passSelected.length < 3) {
-        passSelected.push(hit.card);
-        ctx.sound('click');
-      } else {
-        ctx.sound('error');
-      }
-      updateBar();
-      table.pc.redraw();
+  const animateChange = (p: HeartsView | null, v: HeartsView) => {
+    const now = performance.now();
+    if (p && p.moves === v.moves) return;
+    if ((!p && !v.played.length && !onPages(v)) || (p && p.handNum !== v.handNum)) {
+      dealStart = calm ? -1e9 : now + 60;
+      popped = null;
+      sounds.deal();
       return;
     }
-
-    if (v.phase === 'play' || (v.phase === 'trickDone' && v.turn === viewer)) {
-      if (!hit.legal) {
-        ctx.sound('error');
-        return;
+    if (!p) {
+      pagesAt = now;
+      trickAt = now;
+      return;
+    }
+    if (v.played.length > p.played.length) {
+      sounds.card();
+      if (v.played.includes('QS') && !p.played.includes('QS')) {
+        duskAt = now;
+        sounds.queen();
       }
-      ctx.act({ t: 'play', card: hit.card });
+    } else if (v.phase === 'play' && p.phase === 'pass') sounds.card();
+    if (v.phase === 'trickDone' && p.phase !== 'trickDone') {
+      trickAt = now;
+      const seat = v.turn;
+      const hearts = v.trick.filter((x) => suitOf(x.card) === 'H').length;
+      const queen = v.trick.some((x) => x.card === 'QS');
+      later(SWEEP_AT, () => {
+        sounds.trick();
+        if (hearts) sounds.petals(hearts);
+        if (hearts || queen) popped = { seat, at: performance.now() + (calm ? 0 : SWEEP_MS) };
+        table.pc.redraw();
+      });
+      later(SWEEP_AT + SWEEP_MS + 20, () => table.pc.redraw());
+    }
+    if (onPages(v) && !onPages(p)) {
+      pagesAt = now;
+      if (v.moonShooter !== null) sounds.moon();
+      else sounds.hand();
     }
   };
 
-  table.pc.canvas.addEventListener('pointerdown', onDown);
-
   return {
     update(v, who, act) {
-      const me = who ?? ctx.localSeats[0] ?? 0;
-
-      // Sound effects based on transitions
-      if (lastMoves < 0) {
-        ctx.sound('shuffle');
-      } else if (v.handNum !== lastHandNum) {
-        ctx.sound('deal');
-      } else if (v.phase === 'play' && lastPhase === 'pass') {
-        ctx.sound('deal');
-      } else if (v.phase === 'handOver' && lastPhase !== 'handOver') {
-        if (v.moonShooter !== null) {
-          ctx.sound(v.moonShooter === who ? 'win' : 'lose');
-        } else {
-          ctx.sound('claim');
-        }
-      } else if (v.phase === 'trickDone' && lastPhase !== 'trickDone') {
-        const pts = v.trick.reduce((a, p) => a + (suitOf(p.card) === 'H' ? 1 : p.card === 'QS' ? 13 : 0), 0);
-        if (v.turn === who && pts > 0) ctx.sound('lose');
-        else if (v.turn === who) ctx.sound('claim');
-        else ctx.sound('flip');
-      } else if (v.trick.length > lastTrickLen && v.moves !== lastMoves) {
-        ctx.sound('flip');
-      }
-
-      // Reset pass selection when hand, phase, or viewer changes
-      if (v.handNum !== lastHandNum || v.phase !== 'pass' || who !== lastViewer || !act) {
-        passSelected = [];
-      }
-      if (v.phase === 'handOver' || v.phase === 'over' || v.handNum !== lastHandNum) {
-        showLastTrick = false;
-      }
-
-      // Filter passSelected against current hand just in case
-      const mine = who !== null ? v.hands[who] : null;
-      if (Array.isArray(mine)) {
-        passSelected = passSelected.filter((c) => mine.includes(c));
-      } else {
-        passSelected = [];
-      }
-
-      // Received cards brief highlight (on entering trick 0 after a pass)
-      if (
-        v.phase === 'play' &&
-        v.trickNum === 0 &&
-        who !== null &&
-        v.myReceived &&
-        v.myReceived.length === 3 &&
-        v.trick.length === 0 &&
-        (receivedForHand !== v.handNum || receivedForViewer !== who)
-      ) {
-        receivedForHand = v.handNum;
-        receivedForViewer = who;
-        receivedHighlightUntil = performance.now() + RECEIVED_HIGHLIGHT_MS;
-        if (receivedTimer) clearTimeout(receivedTimer);
-        receivedTimer = setTimeout(() => {
-          table.pc.redraw();
-        }, RECEIVED_HIGHLIGHT_MS + 30);
-        table.pc.animate(350);
-      }
-      if (v.trick.length > 0 || v.trickNum > 0 || v.phase !== 'play') {
-        if (v.trick.length > 0 && performance.now() < receivedHighlightUntil) {
-          receivedHighlightUntil = 0;
-        }
-      }
-
-      // TrickDone two-stage sweep timer
-      if (v.phase === 'trickDone' && (lastPhase !== 'trickDone' || v.moves !== lastMoves)) {
-        trickDoneAt = performance.now();
-        sweepReady = false;
-        if (sweepTimer) clearTimeout(sweepTimer);
-        sweepTimer = setTimeout(() => {
-          sweepReady = true;
-          table.pc.animate(420);
-          table.pc.redraw();
-        }, SWEEP_DELAY_MS);
-      } else if (v.phase !== 'trickDone') {
-        sweepReady = false;
-        if (sweepTimer) {
-          clearTimeout(sweepTimer);
-          sweepTimer = null;
-        }
-      }
-
+      // Several people on one device: the pages stay with whoever played last.
+      const stay = who !== null && viewer !== null && onPages(v) && ctx.localSeats.length > 1;
+      const next = stay ? viewer : (who ?? viewer);
+      const moved = next !== viewer;
+      const prev = view;
+      viewer = next;
+      animateChange(prev, v);
       view = v;
-      viewer = who;
+      const mine = v.hands[seatOfMine()];
+      hand = Array.isArray(mine) ? sortHand(mine) : [];
+      const fresh = moved || !prev || prev.moves !== v.moves || act !== canAct;
       canAct = act;
-      lastMoves = v.moves;
-      lastHandNum = v.handNum;
-      lastPhase = v.phase;
-      lastTrickLen = v.trick.length;
-      lastViewer = who;
-
-      // Ensure seat spot reference stays warm
-      void me;
-      updateBar();
-      table.pc.redraw();
+      if (moved) handAt = [];
+      if (moved || !mayPass()) toPass = [];
+      toPass = toPass.filter((c) => hand.includes(c));
+      if (fresh) {
+        showLast = false;
+        why = null;
+        const legal = mayPlay() ? legalNow(v) : [];
+        pick = legal.length === 1 ? legal[0]! : null;
+      }
+      if (onPages(v) !== onPages(prev) || moved) table.pc.invalidateStatic();
+      refresh();
     },
     destroy() {
-      clearTimers();
+      for (const t of timers) clearTimeout(t);
+      window.removeEventListener('keydown', onKey);
       table.pc.canvas.removeEventListener('pointerdown', onDown);
+      table.pc.canvas.removeEventListener('pointermove', onMove);
       table.destroy();
     },
   };

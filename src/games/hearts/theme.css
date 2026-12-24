@@ -1,0 +1,128 @@
+/* Hearts "Thorn Queen": a pressed-flower album. Light theme; everything scoped to this game. */
+html[data-game="hearts"] {
+  --bg: #f3e9df;
+  --bg-2: #fbf5ec;
+  --panel: #fffdf6;
+  --panel-2: #fbf5ec;
+  --input-bg: #fffdf6;
+  --border: #4a1626;
+  --border-soft: rgba(74, 22, 38, .2);
+  --text: #2a1a2e;
+  --dim: #6b5562;
+  --accent: #8b2f45;
+  --accent-ink: #fffdf6;
+  --danger: #9a1f2e;
+  --warn: #8a5200;
+  --tq-title: 'Cormorant Infant', 'Cormorant Garamond', Georgia, serif;
+  --font: 'Alegreya Sans', 'Segoe UI', system-ui, sans-serif;
+  --font-display: 'Cormorant Infant', 'Cormorant Garamond', Georgia, serif;
+  --radius: 3px;
+  color-scheme: light;
+  background-color: #f3e9df;
+}
+html[data-game="hearts"] body {
+  background: repeating-linear-gradient(0deg, rgba(139, 47, 69, .05) 0 1px, transparent 1px 7px), #f3e9df;
+}
+html[data-game="hearts"] select option { background: #fffdf6; }
+html[data-game="hearts"] ::placeholder { color: rgba(42, 26, 46, .5); }
+html[data-game="hearts"] :is(h1, h2, h3, .modal-title, .room-code, .curtain-big) { font-family: var(--tq-title); font-weight: 700; letter-spacing: 0; text-shadow: none; }
+html[data-game="hearts"] .modal-title { font-size: 1.6rem; }
+html[data-game="hearts"] .mbar-status { font-weight: 700; }
+html[data-game="hearts"] .mbar-status.my-turn { color: var(--accent); }
+
+html[data-game="hearts"] :is(.btn, .icon-btn, .modal-close) { background: #fffdf6; border: 2px solid #4a1626; border-radius: 3px; color: #2a1a2e; }
+html[data-game="hearts"] .btn { font-weight: 800; }
+html[data-game="hearts"] :is(.btn, .icon-btn):hover:not(:disabled) { background: #f7dcdd; border-color: #4a1626; }
+html[data-game="hearts"] :is(.btn, .icon-btn):active:not(:disabled) { transform: translateY(2px); }
+html[data-game="hearts"] .btn:disabled { opacity: 1; color: #6f5b66; background: #eadfd6; border-color: #b39aa0; box-shadow: none; }
+html[data-game="hearts"] .btn.primary { background: #8b2f45; border-color: #4a1626; color: #fffdf6; }
+html[data-game="hearts"] .btn.primary:hover:not(:disabled) { background: #a63c55; border-color: #4a1626; }
+html[data-game="hearts"] .btn.primary:disabled { background: #eadfd6; color: #6f5b66; border-color: #b39aa0; }
+html[data-game="hearts"] .btn.danger { color: #9a1f2e; border-color: #9a1f2e; }
+html[data-game="hearts"] .btn.danger:hover:not(:disabled) { background: #fbe0d8; color: #9a1f2e; border-color: #9a1f2e; }
+html[data-game="hearts"] :is(.btn.link, button.link) { background: none; border: 0; box-shadow: none; color: var(--accent); }
+html[data-game="hearts"] .backdrop { background: rgba(42, 26, 46, .55); }
+html[data-game="hearts"] .modal { background: #fbf5ec; border: 2px solid #4a1626; outline: 1px solid #c9a35a; outline-offset: -6px; border-radius: 3px; box-shadow: 0 18px 44px rgba(42, 26, 46, .4); }
+html[data-game="hearts"] .modal-foot { border-top: 2px dashed rgba(74, 22, 38, .3); }
+html[data-game="hearts"] :is(.name-input, .code-input, .seat-name, .seat-kind, .tiny-select, .chat-input) { border: 2px solid #b39aa0; border-radius: 3px; }
+html[data-game="hearts"] :is(.name-input, .code-input, .seat-name, .seat-kind, .tiny-select, .chat-input):focus { border-color: #4a1626; box-shadow: 0 0 0 3px rgba(74, 22, 38, .2); }
+html[data-game="hearts"] .seg { border: 2px solid #b39aa0; border-radius: 3px; }
+html[data-game="hearts"] .seg.on { background: #4a1626; border-color: #4a1626; color: #fffdf6; }
+html[data-game="hearts"] .seg.on * { color: inherit; }
+html[data-game="hearts"] .switch { border-color: #4a1626; }
+html[data-game="hearts"] .panel { border: 2px solid #4a1626; box-shadow: none; }
+html[data-game="hearts"] .tag { background: #fbf5ec; color: #5d4653; border-color: #b39aa0; }
+html[data-game="hearts"] .tag.ok { background: #1f6b50; color: #fffdf6; border-color: #1f6b50; }
+html[data-game="hearts"] .tag.wait { background: #ffe9a8; color: #5c3b00; border-color: #c9952a; }
+html[data-game="hearts"] .tag.voice { background: #d8ecf8; color: #14506f; border-color: #6ba3c2; }
+html[data-game="hearts"] :is(.toast, .chat.in-game) { background: #fffdf6; border-color: #4a1626; }
+html[data-game="hearts"] table.results tr.me td { background: rgba(217, 138, 155, .3); }
+
+/* The seats already show every name, score and turn. */
+html[data-game="hearts"] .match .strip { display: none; }
+html[data-game="hearts"] .turn-banner {
+  border: 2px solid #4a1626; outline: 1px solid #c9a35a; outline-offset: -6px; background: #f0cfd2; color: #2a1a2e; border-radius: 3px; font-family: var(--tq-title); font-weight: 700; font-size: clamp(1.7rem, 8vw, 2.6rem); padding: 4px 24px;
+ 
+}
+html[data-game="hearts"] .curtain { background: #4a1626; }
+html[data-game="hearts"] .curtain-card { background: #fbf5ec; border: 2px solid #4a1626; outline: 1px solid #c9a35a; outline-offset: -6px; border-radius: 3px; }
+
+/* ---- action bar ---- */
+html[data-game="hearts"] .card-bar { background: #4a1626; }
+html[data-game="hearts"] .card-bar .btn { min-height: 48px; min-width: 0; padding: 4px 6px; font-size: 1rem; }
+html[data-game="hearts"] .card-bar .btn:disabled { background: #65303f; color: #dcc3c6; border-color: #86505f; box-shadow: none; }
+@media not all and (orientation: landscape) and (max-height: 520px) {
+  /* Fixed height: the table must not jump when the buttons come and go. */
+  html[data-game="hearts"] .card-bar { height: calc(68px + env(safe-area-inset-bottom)); justify-content: center; }
+  html[data-game="hearts"] .card-bar-row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); width: 100%; max-width: 480px; margin: 0 auto; gap: 8px; }
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  html[data-game="hearts"] .match { grid-template-columns: minmax(0, 1fr); }
+  html[data-game="hearts"] .turn-banner { left: calc(50% - 77px); font-size: 1.9rem; }
+  html[data-game="hearts"] :is(.card-bar, .card-bar.many) { width: 154px; }
+  html[data-game="hearts"] .card-bar-row { display: flex !important; }
+}
+
+/* ---- tips ---- */
+html[data-game="hearts"] .tq-tips {
+  position: absolute; top: -1px; right: 4px; width: 25px; height: 25px; border-radius: 50%;
+  border: 2px solid #f3e9df; background: #4a1626; color: #fffdf6; font-weight: 800; font-size: 14px; line-height: 1; padding: 0;
+}
+html[data-game="hearts"] .tq-tips::after { content: ''; position: absolute; inset: -9px; }
+html[data-game="hearts"] .coach {
+  position: absolute; z-index: 4; left: 14px; right: 14px; bottom: 14px; margin: 0 auto; max-width: 410px; padding: 14px 18px 16px;
+  background: #f7dcdd; border: 2px solid #4a1626; outline: 1px solid #c9a35a; outline-offset: -6px; border-radius: 3px;
+}
+html[data-game="hearts"] .coach-step { margin: 0; font: 700 1.4rem/1.15 var(--tq-title); }
+html[data-game="hearts"] .coach-text { margin: 6px 0 12px; line-height: 1.4; font-weight: 500; }
+html[data-game="hearts"] .coach-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+html[data-game="hearts"] .coach-dots { color: var(--accent); font-size: .8rem; }
+
+html[data-game="hearts"] .menu { max-width: none; }
+
+/* ---- title art ---- */
+html[data-game="hearts"] .tq-hero { width: 100%; max-width: 460px; margin: 0 auto; }
+html[data-game="hearts"] .tq-hero svg { display: block; width: 100%; height: auto; border: 2px solid #4a1626; outline: 1px solid #c9a35a; outline-offset: -6px; border-radius: 3px; }
+html[data-game="hearts"] .tq-hero .title { font-family: var(--tq-title); font-weight: 700; }
+html[data-game="hearts"] .tq-hero .bloom { animation: tq-bloom .9s ease-out both; }
+html[data-game="hearts"] .tq-hero .bloom:nth-of-type(2) { animation-delay: .15s; }
+@keyframes tq-bloom { from { transform: scale(.2) rotate(-60deg); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { html[data-game="hearts"] .tq-hero .bloom { animation: none; } }
+html[data-game="hearts"] .tq-hero .small { font-family: var(--font); font-weight: 700; letter-spacing: .12em; }
+@media (orientation: landscape) and (max-height: 520px) { html[data-game="hearts"] .tq-hero { max-width: 320px; } }
+
+/* ---- results ---- */
+html[data-game="hearts"] .tq-res { display: flex; flex-direction: column; gap: 14px; margin-top: 12px; }
+html[data-game="hearts"] .tq-res h4 { margin: 0 0 4px; font: 700 .92rem var(--font); color: var(--dim); }
+html[data-game="hearts"] .tq-graph { width: 100%; height: auto; display: block; background: #fffdf6; border: 2px solid #4a1626; border-radius: 3px; }
+html[data-game="hearts"] .tq-graph text { font: 800 11px var(--font); }
+html[data-game="hearts"] .tq-stand { list-style: none; margin: 0; padding: 0; }
+html[data-game="hearts"] .tq-stand li { display: flex; align-items: center; gap: 10px; padding: 5px 12px; border-radius: 3px; }
+html[data-game="hearts"] .tq-stand li.won { background: #f0cfd2; }
+html[data-game="hearts"] .tq-stand .who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 800; }
+html[data-game="hearts"] .tq-stand .key { width: 26px; height: 10px; flex: none; }
+html[data-game="hearts"] .tq-stand b { font: 700 1.2rem var(--tq-title); }
+html[data-game="hearts"] .tq-stand .note { width: 3.2em; color: #5d4653; font-size: .9rem; font-weight: 700; }
+html[data-game="hearts"] .tq-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 14px; }
+html[data-game="hearts"] .tq-facts p { margin: 0; line-height: 1.35; font-size: .95rem; font-weight: 500; }
+html[data-game="hearts"] .tq-facts .big { font: 700 1.5rem/1.2 var(--tq-title); color: var(--accent); }

@@ -2,9 +2,9 @@
  * Hearts bots (easy / normal / hard).
  * Bots only ever see `HeartsView` (never other hands or the deck order).
  */
-import { makeDeck, rankHigh, suitOf, type Card, type Suit } from '../../cards/deck';
+import { makeDeck, rankHigh, SUITS, suitOf, type Card } from '../../cards/deck';
 import type { BotLevel, Rng, Seat } from '../types';
-import { isPointCard, legalPlays, passTarget, type HeartsAction, type HeartsView, type TrickPlay } from './engine';
+import { legalPlays, passTarget, type HeartsAction, type HeartsView, type TrickPlay } from './engine';
 
 const ALL_CARDS = makeDeck();
 
@@ -66,63 +66,6 @@ function choosePassNormal(hand: readonly Card[]): Card[] {
     .slice(0, 3);
 }
 
-function choosePassHard(hand: readonly Card[]): Card[] {
-  const bySuit: Record<Suit, Card[]> = { S: [], H: [], D: [], C: [] };
-  for (const c of hand) {
-    const s = suitOf(c);
-    if (s) bySuit[s].push(c);
-  }
-
-  // Check if hand is a strong Shoot the Moon candidate.
-  const highHearts = bySuit.H.filter((c) => rankHigh(c) >= 11).length;
-  const aces = hand.filter((c) => rankHigh(c) === 14).length;
-  const kings = hand.filter((c) => rankHigh(c) === 13).length;
-  if (bySuit.H.length >= 5 && highHearts >= 3 && aces >= 2 && aces + kings >= 4) {
-    // Keep high cards and void weakest minor suit or shed low non-heart cards.
-    const candidates = hand
-      .filter((c) => suitOf(c) !== 'H' && c !== 'QS' && rankHigh(c) < 12)
-      .sort((a, b) => {
-        const lenA = bySuit[suitOf(a)!].length;
-        const lenB = bySuit[suitOf(b)!].length;
-        return lenA - lenB || rankHigh(a) - rankHigh(b);
-      });
-    if (candidates.length >= 3) return candidates.slice(0, 3);
-  }
-
-  // Keep QS if well-protected (3+ low spades and no AS/KS forcing us to take it early).
-  const lowSpades = bySuit.S.filter((c) => rankHigh(c) < 12).length;
-  const hasHighSpade = hand.includes('AS') || hand.includes('KS');
-  const keepProtectedQS = hand.includes('QS') && lowSpades >= 3 && !hasHighSpade;
-
-  const score = (c: Card): number => {
-    const s = suitOf(c)!;
-    const r = rankHigh(c);
-    const suitLen = bySuit[s].length;
-
-    if (c === 'QS') return keepProtectedQS ? 15 : 110;
-    if (c === 'AS') return bySuit.S.length <= 4 ? 102 : 76;
-    if (c === 'KS') return bySuit.S.length <= 4 ? 97 : 72;
-
-    if (s === 'H') {
-      // High hearts are dangerous, especially in short heart holdings or without low guards.
-      return 66 + r * 2 - Math.min(3, bySuit.H.filter((x) => rankHigh(x) <= 6).length) * 3;
-    }
-
-    // Voiding short minor suits (1-3 cards) gives huge sloughing flexibility.
-    let v = r * 2.2;
-    if (suitLen === 1) v += 46;
-    else if (suitLen === 2) v += 30;
-    else if (suitLen === 3 && r >= 10) v += 14;
-    if (c === '2C') v -= 8; // handy safe lead
-    return v;
-  };
-
-  return hand
-    .slice()
-    .sort((a, b) => score(b) - score(a))
-    .slice(0, 3);
-}
-
 // ---------------------------------------------------------------- normal play
 
 function playNormal(v: HeartsView, legal: readonly Card[]): Card {
@@ -162,230 +105,324 @@ function playNormal(v: HeartsView, legal: readonly Card[]): Card {
   return sortDesc(legal)[0]!;
 }
 
-// ---------------------------------------------------------------- hard play
+// ---------------------------------------------------------------- hard: imagine the hidden hands and play them out
 
-interface TableKnowledge {
-  unseen: Set<Card>;
-  unseenBySuit: Record<Suit, Card[]>;
-  qsUnseen: boolean;
-  pointsBySeat: number[];
-  moonThreat: Seat | null;
-  shootMoon: boolean;
-  passedReceiver: Seat;
-}
+/** Tuned over seeded matches. */
+export const HARD = { deals: 90, passDeals: 60, passPool: 7 };
 
-function buildKnowledge(v: HeartsView, seat: Seat, hand: readonly Card[]): TableKnowledge {
-  const seen = new Set<Card>(v.played);
-  for (const c of hand) seen.add(c);
-  const unseen = new Set<Card>();
-  const unseenBySuit: Record<Suit, Card[]> = { S: [], H: [], D: [], C: [] };
-  for (const c of ALL_CARDS) {
-    if (!seen.has(c)) {
-      unseen.add(c);
-      unseenBySuit[suitOf(c)!].push(c);
-    }
-  }
+/** Cards as numbers: suit * 13 + (rank - 2), suits in SUITS order. A hand is four 13-bit masks. */
+const S_ = 0;
+const H_ = 1;
+const QUEEN = 10;
+const num = (c: Card): number => SUITS.indexOf(suitOf(c)!) * 13 + rankHigh(c) - 2;
+const top = (m: number): number => 31 - Math.clz32(m);
+const low = (m: number): number => 31 - Math.clz32(m & -m);
 
-  const pointsBySeat = [0, 1, 2, 3].map((i) => v.heartsTaken[i]! + (v.qsTakenBy === i ? 13 : 0));
-  const scorers = [0, 1, 2, 3].filter((i) => pointsBySeat[i]! > 0);
-
-  let moonThreat: Seat | null = null;
-  if (scorers.length === 1 && scorers[0] !== seat) {
-    const t = scorers[0]!;
-    if (
-      pointsBySeat[t]! >= 7 ||
-      v.heartsTaken[t]! >= 5 ||
-      (v.qsTakenBy === t && v.heartsTaken[t]! >= 2) ||
-      (v.trickNum >= 7 && pointsBySeat[t]! >= 4)
-    ) {
-      moonThreat = t;
-    }
-  }
-
-  let shootMoon = false;
-  if (scorers.length === 0 || (scorers.length === 1 && scorers[0] === seat)) {
-    const myPts = pointsBySeat[seat]!;
-    const highCards = hand.filter((c) => rankHigh(c) >= 12).length;
-    const hearts = hand.filter((c) => suitOf(c) === 'H');
-    const topHearts = hearts.filter((c) => rankHigh(c) >= 11).length;
-    if (myPts >= 15 && highCards >= 3) {
-      shootMoon = true;
-    } else if (v.trickNum <= 2 && hearts.length >= 5 && topHearts >= 3 && hand.includes('AH') && highCards >= 7) {
-      shootMoon = true;
-    }
-  }
-
-  return {
-    unseen,
-    unseenBySuit,
-    qsUnseen: unseen.has('QS'),
-    pointsBySeat,
-    moonThreat,
-    shootMoon,
-    passedReceiver: passTarget(seat, v.passDir),
+/** Small fast generator for the many imagined deals, seeded from the match's own one. */
+function quick(seed: number): () => number {
+  let a = seed | 1;
+  return () => {
+    a ^= a << 13;
+    a ^= a >>> 17;
+    a ^= a << 5;
+    return (a >>> 0) / 4294967296;
   };
 }
 
-function remainingSeats(v: HeartsView, seat: Seat): Seat[] {
-  const already = new Set(v.trick.map((p) => p.seat));
-  already.add(seat);
-  const out: Seat[] = [];
-  for (let i = 1; i <= 3; i++) {
-    const s = (seat + i) % 4;
-    if (!already.has(s)) out.push(s);
-  }
-  return out;
+interface Table {
+  /** hands[seat * 4 + suit] */
+  hands: Int32Array;
+  points: Int32Array;
+  queenOut: boolean;
+  broken: boolean;
+  first: boolean;
+  noPointsFirst: boolean;
+  /** Trick so far. */
+  leadSuit: number;
+  bestRank: number;
+  bestSeat: number;
+  count: number;
+  worth: number;
+  turn: number;
 }
 
-function playHard(v: HeartsView, seat: Seat, hand: readonly Card[], legal: readonly Card[]): Card {
-  const k = buildKnowledge(v, seat, hand);
-  const remSeats = remainingSeats(v, seat);
-
-  // 1. Self Shoot-the-Moon mode
-  if (k.shootMoon) {
-    if (v.trick.length === 0) {
-      // Lead a boss card (highest card with no higher unseen cards in that suit).
-      const bosses = legal.filter((c) => {
-        const s = suitOf(c)!;
-        return !k.unseenBySuit[s].some((u) => rankHigh(u) > rankHigh(c));
-      });
-      if (bosses.length > 0) return sortDesc(bosses)[0]!;
-      return sortDesc(legal)[0]!;
+function legalMask(t: Table, seat: number, suit: number): number {
+  const h = t.hands;
+  const b = seat * 4;
+  const own = h[b + suit]!;
+  if (!own) return 0;
+  if (t.count > 0) {
+    const follow = h[b + t.leadSuit]!;
+    if (follow) return suit === t.leadSuit ? own : 0;
+    if (t.first && t.noPointsFirst) {
+      const clean = h[b]! & ~(1 << QUEEN) || h[b + 2]! || h[b + 3]!;
+      if (clean) return suit === H_ ? 0 : suit === S_ ? own & ~(1 << QUEEN) : own;
     }
-    const leadSuit = suitOf(v.trick[0]!.card)!;
-    const win = currentWinner(v.trick)!;
-    if (suitOf(legal[0]!) === leadSuit) {
-      const above = legal.filter((c) => rankHigh(c) > rankHigh(win.card));
-      if (above.length > 0) return sortDesc(above)[0]!;
-      return sortAsc(legal)[0]!;
-    }
-    // Void while shooting moon: dump lowest useless card.
-    const nonPts = legal.filter((c) => !isPointCard(c));
-    return sortAsc(nonPts.length > 0 ? nonPts : legal)[0]!;
+    return own;
   }
+  if (suit === H_ && !t.broken && (h[b]! || h[b + 2]! || h[b + 3]!)) return 0;
+  return own;
+}
 
-  // 2. Block Opponent Moon Threat
-  if (k.moonThreat !== null) {
-    const threat = k.moonThreat;
-    if (v.trick.length === 0) {
-      // If hearts are broken and we have a high heart, lead it to win 1 heart and stop the moon.
-      const hearts = legal.filter((c) => suitOf(c) === 'H');
-      if (hearts.length > 0) {
-        const highH = sortDesc(hearts)[0]!;
-        if (!k.unseenBySuit.H.some((u) => rankHigh(u) > rankHigh(highH))) {
-          return highH;
-        }
+/** How everybody is imagined to play. `shoot`: this seat tries to win every trick. */
+function policy(t: Table, seat: number, shoot: boolean, rnd: () => number): number {
+  const b = seat * 4;
+  if (t.count === 0) {
+    let best = -1;
+    let bestV = 1e9;
+    for (let s = 0; s < 4; s++) {
+      const m = legalMask(t, seat, s);
+      if (!m) continue;
+      let r = shoot ? top(m) : low(m);
+      if (!shoot && s === S_ && r === QUEEN && m & (m - 1)) r = low(m & (m - 1));
+      let v = shoot ? -r : r;
+      if (!shoot) {
+        if (s === S_ && !t.queenOut) v += r >= QUEEN ? 20 : -2;
+        if (s === H_) v += 1;
       }
-      // Or lead a suit where we have a boss card and threat is NOT void, to steal lead / control.
-    } else {
-      const leadSuit = suitOf(v.trick[0]!.card)!;
-      const win = currentWinner(v.trick)!;
-      const pts = trickPoints(v.trick);
-      const following = suitOf(legal[0]!) === leadSuit;
-
-      if (following) {
-        const above = legal.filter((c) => rankHigh(c) > rankHigh(win.card) && c !== 'QS');
-        // If there are points in the trick and threat is winning (or last to play and likely to win), take them!
-        if (pts > 0 && above.length > 0 && (win.seat === threat || remSeats.includes(threat))) {
-          // Win with lowest overtaking card (or highest if 4th seat) to break the moon!
-          return v.trick.length === 3 ? sortDesc(above)[0]! : sortAsc(above)[0]!;
-        }
-      } else {
-        // Void: NEVER feed points to moonThreat!
-        if (win.seat === threat && !remSeats.some((s) => s !== threat && !v.voids[s]!.includes(leadSuit))) {
-          const nonPts = legal.filter((c) => !isPointCard(c));
-          if (nonPts.length > 0) return sortDesc(nonPts)[0]!;
-        } else if (win.seat !== threat && !remSeats.includes(threat)) {
-          // Safe to dump a heart onto another non-threat player to break the moon!
-          const hearts = legal.filter((c) => suitOf(c) === 'H');
-          if (hearts.length > 0) return sortDesc(hearts)[0]!;
-        }
+      v += rnd() * 2;
+      if (v < bestV) {
+        bestV = v;
+        best = s * 13 + r;
       }
     }
+    return best;
   }
-
-  // 3. Standard Hard Defense
-  if (v.trick.length === 0) {
-    // Score each legal lead card (lower score = better lead).
-    const scoreLead = (c: Card): number => {
-      const s = suitOf(c)!;
-      const r = rankHigh(c);
-      const voidsInSuit = [0, 1, 2, 3].filter((i) => i !== seat && v.voids[i]!.includes(s)).length;
-      const unseenCount = k.unseenBySuit[s].length;
-      const lowerUnseen = k.unseenBySuit[s].filter((u) => rankHigh(u) < r).length;
-
-      let penalty = r + voidsInSuit * 14;
-      if (lowerUnseen === 0) penalty -= 8; // guaranteed not to win the trick if nobody is void!
-      if (unseenCount === 0) penalty += 25; // opponents are all void in this suit!
-      if (c === 'QS') penalty += 80;
-      if (s === 'S' && r >= 13 && k.qsUnseen) penalty += 45; // don't lead AS/KS into unseen QS
-      if (s === 'S' && r < 12 && k.qsUnseen && !hand.includes('QS')) penalty -= 10; // flush QS
-      if (s === 'H') penalty += 10;
-      return penalty;
-    };
-    return legal.slice().sort((a, b) => scoreLead(a) - scoreLead(b))[0]!;
-  }
-
-  const leadSuit = suitOf(v.trick[0]!.card)!;
-  const win = currentWinner(v.trick)!;
-  const pts = trickPoints(v.trick);
-  const following = suitOf(legal[0]!) === leadSuit;
-
-  if (following) {
-    const under = legal.filter((c) => rankHigh(c) < rankHigh(win.card));
-    if (under.length > 0) {
-      // Immediately shed QS under AS or KS!
-      if (under.includes('QS')) return 'QS';
-      return sortDesc(under)[0]!;
+  const own = t.hands[b + t.leadSuit]!;
+  if (own) {
+    const over = own & ~((2 << t.bestRank) - 1);
+    const under = own & ((1 << t.bestRank) - 1);
+    if (shoot) return t.leadSuit * 13 + (over ? top(over) : low(own));
+    if (under) {
+      if (t.leadSuit === S_ && under & (1 << QUEEN)) return QUEEN;
+      return t.leadSuit * 13 + top(under);
     }
-
-    // Cannot duck the current winner.
-    const nonQS = legal.filter((c) => c !== 'QS');
-    const pool = nonQS.length > 0 ? nonQS : legal;
-    const remCanFollow = remSeats.some((s) => !v.voids[s]!.includes(leadSuit));
-
-    if (v.trick.length === 3) {
-      // 4th to play: we win this trick either way, so shed our highest non-QS card!
-      // (Exception: keep QS if forced? We already excluded QS if possible.)
-      return sortDesc(pool)[0]!;
-    }
-
-    // Earlier seat and forced above current winner:
-    if (pts === 0 && leadSuit === 'S' && k.qsUnseen && remCanFollow) {
-      // Avoid playing AS/KS if someone behind might drop QS, unless we only have AS/KS.
-      const belowQS = pool.filter((c) => rankHigh(c) < 12);
-      if (belowQS.length > 0) return sortDesc(belowQS)[0]!;
-      return sortAsc(pool)[0]!;
-    }
-
-    // If someone behind isn't void and trick has no points yet, play lowest above winner so they might overtake.
-    if (remCanFollow && pts === 0) {
-      return sortAsc(pool)[0]!;
-    }
-    return sortAsc(pool)[0]!;
+    const spare = t.leadSuit === S_ && own !== 1 << QUEEN ? own & ~(1 << QUEEN) : own;
+    if (t.count === 3) return t.leadSuit * 13 + top(spare);
+    return t.leadSuit * 13 + low(spare);
   }
-
-  // Void in lead suit: slough highest danger cards first!
-  if (legal.includes('QS')) return 'QS';
-  if (k.qsUnseen) {
-    const hiSpades = legal.filter((c) => c === 'AS' || c === 'KS');
-    if (hiSpades.length > 0) return sortDesc(hiSpades)[0]!;
+  const spades = legalMask(t, seat, S_);
+  const hearts = legalMask(t, seat, H_);
+  const others = [legalMask(t, seat, 2), legalMask(t, seat, 3)];
+  if (shoot) {
+    let best = -1;
+    let r0 = 99;
+    for (let s = 0; s < 4; s++) {
+      const m = legalMask(t, seat, s);
+      if (m && low(m) + (s === H_ || (s === S_ && low(m) === QUEEN) ? 20 : 0) < r0) {
+        r0 = low(m) + (s === H_ || (s === S_ && low(m) === QUEEN) ? 20 : 0);
+        best = s * 13 + low(m);
+      }
+    }
+    return best;
   }
-  const hearts = legal.filter((c) => suitOf(c) === 'H');
-  if (hearts.length > 0) return sortDesc(hearts)[0]!;
-
-  // Otherwise dump highest card from shortest suit to build/preserve voids.
-  const suitCounts: Record<Suit, number> = { S: 0, H: 0, D: 0, C: 0 };
-  for (const c of hand) {
-    const s = suitOf(c);
-    if (s) suitCounts[s]++;
+  // Somebody has every point so far: do not complete the set for them.
+  const rich = t.points[t.bestSeat]!;
+  const danger = rich >= 14 && rich === t.points[0]! + t.points[1]! + t.points[2]! + t.points[3]!;
+  if (!danger || (!others[0] && !others[1] && !(spades & ~(1 << QUEEN)))) {
+    if (spades & (1 << QUEEN)) return QUEEN;
+    if (!t.queenOut && spades >> (QUEEN + 1)) return top(spades);
+    if (hearts) return H_ * 13 + top(hearts);
   }
-  return legal
-    .slice()
-    .sort((a, b) => {
-      const score = (c: Card) => rankHigh(c) * 2 + (suitCounts[suitOf(c)!] <= 2 ? 10 : 0);
-      return score(b) - score(a);
-    })[0]!;
+  let best = -1;
+  let r0 = -1;
+  for (let s = 0; s < 4; s++) {
+    const m = s === S_ ? spades & ~(1 << QUEEN) : s === H_ ? 0 : others[s - 2]!;
+    if (m && top(m) > r0) {
+      r0 = top(m);
+      best = s * 13 + r0;
+    }
+  }
+  if (best >= 0) return best;
+  return spades ? top(spades) : H_ * 13 + top(hearts);
+}
+
+function put(t: Table, seat: number, card: number): void {
+  const suit = (card / 13) | 0;
+  const rank = card % 13;
+  t.hands[seat * 4 + suit]! &= ~(1 << rank);
+  if (t.count === 0) {
+    t.leadSuit = suit;
+    t.bestRank = rank;
+    t.bestSeat = seat;
+    t.worth = 0;
+  } else if (suit === t.leadSuit && rank > t.bestRank) {
+    t.bestRank = rank;
+    t.bestSeat = seat;
+  }
+  if (suit === H_) {
+    t.worth++;
+    t.broken = true;
+  } else if (card === QUEEN) {
+    t.worth += 13;
+    t.queenOut = true;
+    t.broken = true;
+  }
+  t.count++;
+  if (t.count === 4) {
+    t.points[t.bestSeat]! += t.worth;
+    t.count = 0;
+    t.first = false;
+    t.turn = t.bestSeat;
+  } else t.turn = (seat + 1) % 4;
+}
+
+/** Plays the hand out. Result for `me`: my points minus the average of the others (lower is better). */
+function finish(t: Table, me: number, shoot: boolean, rnd: () => number): number {
+  const h = t.hands;
+  for (;;) {
+    const b = t.turn * 4;
+    if (!(h[b]! | h[b + 1]! | h[b + 2]! | h[b + 3]!)) break;
+    const left = 26 - t.points[0]! - t.points[1]! - t.points[2]! - t.points[3]!;
+    if (left === 0 && t.count === 0) break;
+    put(t, t.turn, policy(t, t.turn, shoot && t.turn === me, rnd));
+  }
+  const p = t.points;
+  for (let i = 0; i < 4; i++) if (p[i] === 26) return i === me ? -26 : 26 - 52 / 3;
+  return p[me]! - (p[0]! + p[1]! + p[2]! + p[3]! - p[me]!) / 3;
+}
+
+/** Deals the unseen cards to the other seats: right counts, nobody holds a suit they have shown to be out of. */
+function imagine(unseen: number[], counts: number[], banned: boolean[], fixed: { seat: number; card: number }[], mine: Int32Array, me: number, rnd: () => number): Int32Array {
+  for (let attempt = 0; ; attempt++) {
+    const hands = new Int32Array(16);
+    hands.set(mine, me * 4);
+    const room = counts.slice();
+    for (const f of fixed) {
+      hands[f.seat * 4 + ((f.card / 13) | 0)]! |= 1 << f.card % 13;
+      room[f.seat]!--;
+    }
+    // Suits that fewer players can hold go first.
+    const deck = unseen.map((c) => {
+      const s = (c / 13) | 0;
+      let can = 0;
+      for (let i = 0; i < 4; i++) if (i !== me && !banned[i * 4 + s]) can++;
+      return { c, k: can + rnd() * 0.99 };
+    });
+    deck.sort((a, b) => a.k - b.k);
+    let ok = true;
+    for (const { c } of deck) {
+      const s = (c / 13) | 0;
+      let total = 0;
+      for (let i = 0; i < 4; i++) if (i !== me && (!banned[i * 4 + s] || attempt > 15)) total += room[i]!;
+      if (total <= 0) {
+        // After enough tries take what fits: a card without a place is simply out of the game.
+        if (attempt > 16) continue;
+        ok = false;
+        break;
+      }
+      let pick = rnd() * total;
+      let to = -1;
+      for (let i = 0; i < 4; i++) {
+        if (i === me || (banned[i * 4 + s] && attempt <= 15) || room[i]! <= 0) continue;
+        to = i;
+        pick -= room[i]!;
+        if (pick < 0) break;
+      }
+      hands[to * 4 + s]! |= 1 << c % 13;
+      room[to]!--;
+    }
+    if (ok) return hands;
+  }
+}
+
+const masks = (cards: readonly Card[]): Int32Array => {
+  const m = new Int32Array(4);
+  for (const c of cards) m[(num(c) / 13) | 0]! |= 1 << num(c) % 13;
+  return m;
+};
+
+function playHard(v: HeartsView, seat: Seat, hand: readonly Card[], legal: readonly Card[], rng: Rng): Card {
+  const rnd = quick(1 + rng.int(2147483000));
+  const seen = new Set<Card>([...v.played, ...hand]);
+  // The cards I passed are still with whoever got them, until they are played.
+  const fixed = v.passDir !== 'none' && v.myPassed ? v.myPassed.filter((c) => !seen.has(c)).map((c) => ({ seat: passTarget(seat, v.passDir), card: num(c) })) : [];
+  const sure = new Set(fixed.map((f) => f.card));
+  const unseen = ALL_CARDS.filter((c) => !seen.has(c)).map(num).filter((c) => !sure.has(c));
+  const counts = v.hands.map((h, i) => (i === seat ? 0 : typeof h === 'number' ? h : h.length));
+  const banned = Array.from({ length: 16 }, (_, k) => v.voids[k >> 2]!.includes(SUITS[k & 3]!));
+  const points = v.heartsTaken.map((h, i) => h + (v.qsTakenBy === i ? 13 : 0));
+  const mine = masks(hand);
+  const lead = v.trick[0] ? num(v.trick[0].card) : 0;
+  const win = currentWinner(v.trick);
+  const base = {
+    queenOut: v.played.includes('QS'),
+    broken: v.heartsBroken,
+    first: v.trickNum === 0,
+    noPointsFirst: v.settings.noPointsFirstTrick,
+    leadSuit: (lead / 13) | 0,
+    bestRank: win ? num(win.card) % 13 : 0,
+    bestSeat: win ? win.seat : 0,
+    count: v.trick.length,
+    worth: trickPoints(v.trick),
+    turn: seat,
+  };
+  // Taking everything is only worth a thought while nobody else has a point and the hand is strong.
+  const highs = hand.filter((c) => rankHigh(c) >= 12).length;
+  const tryMoon = points.every((p, i) => i === seat || p === 0) && (points[seat]! >= 8 || highs * 2 >= hand.length - 1 || highs >= 6);
+  const moves = legal.map(num);
+  const cost = moves.map(() => 0);
+  const moon = moves.map(() => 0);
+  for (let d = 0; d < HARD.deals; d++) {
+    const hands = imagine(unseen, counts, banned, fixed, mine, seat, rnd);
+    for (let i = 0; i < moves.length; i++) {
+      for (const shoot of tryMoon ? [false, true] : [false]) {
+        const t: Table = { ...base, hands: hands.slice(), points: Int32Array.from(points) };
+        put(t, seat, moves[i]!);
+        (shoot ? moon : cost)[i]! += finish(t, seat, shoot, rnd);
+      }
+    }
+  }
+  let best = 0;
+  let bestV = Infinity;
+  moves.forEach((_, i) => {
+    const value = tryMoon ? Math.min(cost[i]!, moon[i]!) : cost[i]!;
+    if (value < bestV) {
+      bestV = value;
+      best = i;
+    }
+  });
+  return legal[best]!;
+}
+
+/** Tries the most promising threes over imagined deals, where everybody else passes their worst cards. */
+function passHard(v: HeartsView, seat: Seat, hand: readonly Card[], rng: Rng): Card[] {
+  const rnd = quick(1 + rng.int(2147483000));
+  const length = (c: Card) => hand.filter((k) => suitOf(k) === suitOf(c)).length;
+  const lowSpades = hand.filter((c) => suitOf(c) === 'S' && rankHigh(c) < 12).length;
+  const weight = (c: Card): number => {
+    const r = rankHigh(c);
+    if (suitOf(c) === 'S') return r >= 12 ? 40 - lowSpades * 5 : 0;
+    return r * 1.6 + (suitOf(c) === 'H' ? 5 : 0) + (length(c) <= 3 ? 8 - length(c) * 2 : 0);
+  };
+  const pool = hand.slice().sort((a, b) => weight(b) - weight(a)).slice(0, HARD.passPool);
+  const options: Card[][] = [];
+  for (let a = 0; a < pool.length; a++) for (let b = a + 1; b < pool.length; b++) for (let c = b + 1; c < pool.length; c++) options.push([pool[a]!, pool[b]!, pool[c]!]);
+  const unseen = ALL_CARDS.filter((c) => !hand.includes(c)).map(num);
+  const none = new Array<boolean>(16).fill(false);
+  const counts = [0, 1, 2, 3].map((i) => (i === seat ? 0 : 13));
+  const mine = masks(hand);
+  const cost = options.map(() => 0);
+  const worst = (h: Int32Array, i: number): number[] => {
+    const cards: { c: number; w: number }[] = [];
+    for (let s = 0; s < 4; s++) for (let r = 0; r < 13; r++) if (h[i * 4 + s]! & (1 << r)) cards.push({ c: s * 13 + r, w: s === S_ ? (r >= QUEEN ? 60 + r : 0) : r * 2 + (s === H_ ? 6 : 0) });
+    return cards.sort((a, b) => b.w - a.w).slice(0, 3).map((k) => k.c);
+  };
+  for (let d = 0; d < HARD.passDeals; d++) {
+    const dealt = imagine(unseen, counts, none, [], mine, seat, rnd);
+    const passes = [0, 1, 2, 3].map((i) => (i === seat ? [] : worst(dealt, i)));
+    options.forEach((opt, k) => {
+      const hands = dealt.slice();
+      const all = passes.map((p, i) => (i === seat ? opt.map(num) : p));
+      all.forEach((p, i) => p.forEach((c) => (hands[i * 4 + ((c / 13) | 0)]! &= ~(1 << c % 13))));
+      all.forEach((p, i) => p.forEach((c) => (hands[passTarget(i, v.passDir) * 4 + ((c / 13) | 0)]! |= 1 << c % 13)));
+      const first = [0, 1, 2, 3].find((i) => hands[i * 4 + 3]! & 1)!;
+      const t: Table = { hands, points: new Int32Array(4), queenOut: false, broken: false, first: true, noPointsFirst: v.settings.noPointsFirstTrick, leadSuit: 3, bestRank: 0, bestSeat: 0, count: 0, worth: 0, turn: first };
+      put(t, first, 39);
+      cost[k]! += finish(t, seat, false, rnd);
+    });
+  }
+  return options[cost.indexOf(Math.min(...cost))]!;
 }
 
 export function botMove(v: HeartsView, seat: Seat, level: BotLevel, rng: Rng): HeartsAction | null {
@@ -401,7 +438,7 @@ export function botMove(v: HeartsView, seat: Seat, level: BotLevel, rng: Rng): H
         ? choosePassEasy(hand, rng)
         : level === 'normal'
           ? choosePassNormal(hand)
-          : choosePassHard(hand);
+          : passHard(v, seat, hand, rng);
     return { t: 'pass', cards };
   }
 
@@ -411,10 +448,12 @@ export function botMove(v: HeartsView, seat: Seat, level: BotLevel, rng: Rng): H
 
   const card =
     level === 'easy'
-      ? legal[rng.int(legal.length)]!
+      ? rng.next() < 0.5
+        ? legal[rng.int(legal.length)]!
+        : playNormal(v, legal)
       : level === 'normal'
         ? playNormal(v, legal)
-        : playHard(v, seat, hand, legal);
+        : playHard(v, seat, hand, legal, rng);
 
   return { t: 'play', card };
 }
