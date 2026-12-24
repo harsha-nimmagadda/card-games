@@ -76,7 +76,7 @@ curtain whenever the seat that must act changes, and the UI is only ever given t
 8. **Icon**: inline SVG markup (viewBox 0 0 100 100): white cards with dark outlines on transparent, gold/red accents. **order**: position on the shelf.
 9. **Tests** (`tests/<id>.test.ts`): rules, scoring, illegal moves, view redaction (a seat's view JSON must not contain any card it may
    not see), `parseView` round-trip and rejection, and full bot-vs-bot games for every player count via `MatchRunner` in `manual` mode
-   (see `tests/go-fish.test.ts`), and hard beats easy over many games where that is meaningful.
+   (see `tests/go-fish.test.ts`), and each bot level clearly beats the one below (see `tests/go-fish-bots.test.ts`).
 10. Do not edit shared files (`src/shell`, `src/net`, `src/cards`, `src/games/types.ts`, `src/style.css`) unless the game
     truly cannot be built otherwise. If you must, keep the change small and generic and say so in your report.
     Game-specific CSS goes in the game folder (inject a `<style>` from `createUI`).
@@ -113,7 +113,8 @@ start and results screens), ready to split out later. Claude only, one game at a
 - **Hearts "Thorn Queen": done** (24 Dec 2026). Notes under "Hearts" below.
 - **Spades "Late Set": done** (24 Dec 2026). Notes under "Spades" below.
 - **Bluff "Tall Story": done** (24 Dec 2026). Notes under "Bluff" below.
-- **Next: Crazy Eights**, then Go Fish, Solitaire.
+- **Go Fish "Pocket Pond": done** (24 Dec 2026). Notes under "Go Fish" below.
+- **Next: Crazy Eights**, then Solitaire.
 
 Approved rule decisions, to be done in each game's own pass:
 - Teen Patti: a seen player may not demand a Show against a blind player (done).
@@ -229,6 +230,20 @@ Approved rule decisions, to be done in each game's own pass:
 - Bots decide once per claim (from the claim's number, not fresh dice). Hard weighs the chance of a lie against the pile for both
   outcomes and mixes spare cards into its claims: first in 86% against three Normals (even 25%), 79% against two, 71% against five.
   Normal: 55% against two Easy (even 33%), 45% against three. Tests: `tests/bluff-bots.test.ts`.
+
+### Go Fish
+
+- Light picture-book theme. Every rank is one fish (`fish.ts`, path strings used on the canvas and in SVG) with its own pattern as well as
+  colour; suits play no part, so the cards do not show them. Cards of one rank lie together, dots show how many of the four you hold.
+- After every ask the table rests (`restUntil`, ended by `tick`). `beats()` in the engine is the timetable of the picture (question, answer,
+  cast, bite, card), used by the engine and by `stage()` in `ui.ts`, so no count, string or title gives the answer away early.
+  A person who goes on stays in `toAct` meanwhile (`last.again`), so there is no second "Your turn!". No rest when all seats are bots.
+- `last.drew` (the fished card) is only in the asker's view. `recent` and `known` are public and left out when the memory strip is off.
+- `stats` (lucky catches, asks right from memory, cards taken) only in the view when the match is over.
+- The levels differ in memory: Easy guesses and repeats itself, Normal remembers the last round, Hard everything (`readLog`), also who had
+  none and what they took since. Hard takes certain catches first and otherwise plays every ask out over 124 deals, about 3 ms a move.
+  Against Normals it wins 60 / 60 / 57 / 51% with 2 / 3 / 4 / 6 players (even: 50 / 33 / 25 / 17%); Normal wins about 65% against Easy
+  at every size. Tests: `tests/go-fish-bots.test.ts`.
 
 ### Indian Rummy
 

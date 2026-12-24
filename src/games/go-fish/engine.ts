@@ -2,34 +2,63 @@
  * Go Fish: the REFERENCE card game. Pure, deterministic engine (see src/games/types.ts and PLAN.md).
  * Ask another player for a rank you hold; they hand over every card of it and you go again. If they have none,
  * "Go fish": draw one; drawing the rank you asked for also lets you go again. Four of a kind is a book.
+ *
+ * After every ask the table rests (`restUntil`, nobody can act) for as long as the picture needs: question, answer,
+ * line in the pond, card in the hand. `beats()` is that timetable, shared by the engine and the UI.
  */
-import { RANKS, cardLabel, draw, parseCards, shuffledDeck, type Card } from '../../cards/deck';
+import { RANKS, draw, isCard, parseCards, shuffledDeck, type Card } from '../../cards/deck';
 import { makeRng } from '../rng';
 import type { GameEngine, PlayerInfo, Seat, ViewSummary } from '../types';
-import { isInt, isObj } from '../util';
+import { bool, isInt, isIntArray, isObj, pick } from '../util';
 import { botMove } from './bot';
 
 export interface GFSettings {
   /** Cards dealt: 'auto' = 7 for 2–3 players, 5 for 4+. */
   deal: 'auto' | 5 | 7;
+  /** Show who asked for what (off = remember it yourself). */
+  memory: boolean;
+  pace: 'calm' | 'quick';
 }
-export const DEFAULT_SETTINGS: GFSettings = { deal: 'auto' };
+export const DEFAULT_SETTINGS: GFSettings = { deal: 'auto', memory: true, pace: 'calm' };
 export function parseSettings(x: unknown): GFSettings {
   const o = isObj(x) ? x : {};
-  return { deal: o.deal === 5 || o.deal === 7 ? o.deal : 'auto' };
+  return { deal: o.deal === 5 || o.deal === 7 ? o.deal : 'auto', memory: bool(o.memory, true), pace: pick(o.pace, ['calm', 'quick'] as const, 'calm') };
 }
 
-/** The last thing that happened (drives the status line and the UI animation). */
+/** One ask and what came of it. Everything here is public. */
 export interface GFEvent {
   asker: Seat;
   target: Seat;
   rank: string;
   /** Cards handed over (0 = go fish). */
   got: number;
+  /** A card came out of the pond (false when it is empty). */
+  fished: boolean;
   /** Go fish drew the asked rank: the asker goes again. */
   lucky: boolean;
   /** Book(s) completed by this move, as ranks. */
   books: string[];
+  /** Seats that ran out of cards and took one from the pond. */
+  refills: Seat[];
+}
+
+/** The latest ask, with what the picture needs. */
+export interface GFLast extends GFEvent {
+  /** The fished card: only the asker may know it. */
+  drew: Card | null;
+  /** Length of the picture in percent. */
+  tempo: number;
+  /** A person asked and goes on: the turn was never over, so there is no second "Your turn!" after the picture. */
+  again: boolean;
+}
+
+export interface GFStats {
+  /** Wished-for cards fished from the pond. */
+  lucky: number[];
+  /** Asks that worked because the other player had asked for that rank before. */
+  remembered: number[];
+  /** Cards taken from other players. */
+  taken: number[];
 }
 
 export interface GFState {
@@ -41,8 +70,18 @@ export interface GFState {
   /** Public memory: ranks each seat has asked for and still holds (what a sharp player remembers). */
   known: string[][];
   turn: Seat;
-  last: GFEvent | null;
-  /** Increments on every action (UI uses it to notice changes). */
+  last: GFLast | null;
+  /** Every ask so far (public facts only; the bots remember from here). */
+  log: GFEvent[];
+  /** Cards dealt to each seat. */
+  dealt: number;
+  /** Nobody may act before this moment (0 = go ahead). */
+  restUntil: number;
+  /** Bot seats, whose moves are shown faster. No person at the table: no waiting at all. */
+  bots: boolean[];
+  settings: GFSettings;
+  stats: GFStats;
+  /** Increments on every ask (UI uses it to notice changes). */
   moves: number;
   over: boolean;
   rng: number;
@@ -55,15 +94,65 @@ export interface GFView {
   hands: (Card[] | number)[];
   deck: number;
   books: string[][];
-  known: string[][];
+  /** Ranks each seat has asked for and still holds; null when the memory strip is switched off. */
+  known: string[][] | null;
+  /** The latest asks, oldest first (empty when the memory strip is switched off). */
+  recent: GFEvent[];
   turn: Seat;
-  last: GFEvent | null;
+  last: GFLast | null;
+  resting: boolean;
   moves: number;
   over: boolean;
   names: string[];
+  /** Only once the match is over. */
+  stats: GFStats | null;
 }
 
+/** Asks kept in the view for the memory strip. */
+export const RECENT = 12;
+/** The results wait this long after the last fish is on its string. */
+export const END_MS = 1500;
+/** Pass & play: extra time to look at your cards before the device is handed on. */
+export const LINGER_MS = 700;
+
 const rankOfCard = (c: Card) => c[0]!;
+const ONE: Record<string, string> = { A: 'ace', T: '10', J: 'jack', Q: 'queen', K: 'king' };
+/** 'ace', '7', 'king'. */
+export const rankWord = (r: string): string => ONE[r] ?? r;
+/** 'aces', '7s', 'kings'. */
+export const rankWords = (r: string): string => `${rankWord(r)}s`;
+/** 'A', '10', 'K'. */
+export const rankText = (r: string): string => (r === 'T' ? '10' : r);
+
+/** When each part of an ask is shown, in ms after the ask. */
+export interface Beats {
+  answer: number;
+  /** Cards start to swim across, or the line is cast. */
+  go: number;
+  /** The float dips (fishing only). */
+  bite: number;
+  /** The card is out of the water (fishing only). */
+  up: number;
+  /** Everything has reached the asker's hand. */
+  land: number;
+  /** The big fish jumps (only with a book). */
+  book: number;
+  end: number;
+}
+export function beats(e: Pick<GFLast, 'got' | 'fished' | 'books' | 'tempo'>): Beats {
+  const b: Beats = { answer: 550, go: 1000, bite: 1000, up: 1000, land: 1000, book: 0, end: 0 };
+  if (e.got > 0) b.land = 1750;
+  else if (e.fished) {
+    b.bite = 2000;
+    b.up = 2350;
+    b.land = 3350;
+  } else b.land = 1500;
+  b.book = b.land + 100;
+  b.end = e.books.length ? b.book + 1350 : b.land + 350;
+  const k = e.tempo / 100;
+  for (const x of Object.keys(b) as (keyof Beats)[]) b[x] = Math.round(b[x] * k);
+  return b;
+}
 
 /** Lay down any complete books from seat's hand. Mutates the given copies. */
 function takeBooks(hands: Card[][], books: string[][], seat: Seat): string[] {
@@ -91,124 +180,155 @@ export function init(players: PlayerInfo[], st: GFSettings, seed: number): GFSta
   }
   const books: string[][] = players.map(() => []);
   for (let i = 0; i < n; i++) takeBooks(hands, books, i);
-  const s: GFState = { names: players.map((p) => p.name), hands, deck, books, known: players.map(() => []), turn: rng.int(n), last: null, moves: 0, over: false, rng: rng.state() };
-  return settle(s);
+  const zero = () => players.map(() => 0);
+  const s: GFState = {
+    names: players.map((p) => p.name),
+    hands,
+    deck,
+    books,
+    known: players.map(() => []),
+    turn: rng.int(n),
+    last: null,
+    log: [],
+    dealt: per,
+    restUntil: 0,
+    bots: players.map((p) => p.kind === 'bot'),
+    settings: st,
+    stats: { lucky: zero(), remembered: zero(), taken: zero() },
+    moves: 0,
+    over: false,
+    rng: rng.state(),
+  };
+  return settle(s).s;
 }
 
-/** After a move: refill empty hands of the player to act, skip players who are out, detect the end. */
-function settle(s: GFState): GFState {
+/** After a move: whoever has no cards takes one from the pond, players who are out are skipped, the end is noticed. */
+function settle(s: GFState): { s: GFState; refills: Seat[] } {
   const n = s.hands.length;
-  const totalBooks = s.books.reduce((a, b) => a + b.length, 0);
-  if (totalBooks === 13) return { ...s, over: true };
-  let { hands, deck, books, turn } = s;
-  // Anyone left empty-handed (e.g. they just gave their last cards away) draws a card from the pond straight away,
-  // so the player to move always has someone to ask while the pond lasts.
+  const refills: Seat[] = [];
+  if (s.books.reduce((a, b) => a + b.length, 0) === 13) return { s: { ...s, over: true }, refills };
+  const hands = s.hands.slice();
+  let { deck, turn } = s;
+  // Straight away, so the player to move always has someone to ask while the pond lasts.
   for (let k = 0; k < n && deck.length > 0; k++) {
     const p = (turn + k) % n;
     if (hands[p]!.length > 0) continue;
-    hands = hands.slice();
-    books = books.slice();
-    const [d, rest] = draw(deck, 1);
-    hands[p] = d;
-    deck = rest;
+    [hands[p], deck] = draw(deck, 1);
+    refills.push(p);
   }
-  for (let guard = 0; guard < n * 2; guard++) {
-    if (hands[turn]!.length > 0) return { ...s, hands, deck, books, turn };
-    if (deck.length > 0) {
-      // Empty hand on your turn: draw one card.
-      hands = hands.slice();
-      books = books.slice();
-      const [d, rest] = draw(deck, 1);
-      hands[turn] = [...hands[turn]!, ...d];
-      deck = rest;
-      takeBooks(hands, books, turn);
-      if (books.reduce((a, b) => a + b.length, 0) === 13) return { ...s, hands, deck, books, turn, over: true };
-      continue;
-    }
-    turn = (turn + 1) % n;
-  }
-  return { ...s, hands, deck, books, turn, over: true };
+  // Fewer than 13 books: somebody still holds cards.
+  while (hands[turn]!.length === 0) turn = (turn + 1) % n;
+  return { s: { ...s, hands, deck, turn }, refills };
 }
 
-export function ask(s: GFState, seat: Seat, target: Seat, rank: string): GFState | null {
+export function ask(s: GFState, seat: Seat, target: Seat, rank: string, now = 0): GFState | null {
   const n = s.hands.length;
-  if (s.over || seat !== s.turn || target === seat || target < 0 || target >= n) return null;
+  if (s.over || s.restUntil > 0 || seat !== s.turn || target === seat || target < 0 || target >= n) return null;
   if (!s.hands[seat]!.some((c) => rankOfCard(c) === rank)) return null; // must hold the rank you ask for
   if (s.hands[target]!.length === 0) return null; // can't ask someone with no cards
   const hands = s.hands.slice();
   const books = s.books.slice();
   const known = s.known.map((k) => k.slice());
+  const stats: GFStats = { lucky: s.stats.lucky.slice(), remembered: s.stats.remembered.slice(), taken: s.stats.taken.slice() };
   const given = hands[target]!.filter((c) => rankOfCard(c) === rank);
   let deck = s.deck;
-  let lucky = false;
+  let drew: Card | null = null;
   let turn = seat;
+  if (given.length > 0 && known[target]!.includes(rank)) stats.remembered[seat]!++;
   known[target] = known[target]!.filter((r) => r !== rank);
   if (!known[seat]!.includes(rank)) known[seat]!.push(rank);
   if (given.length > 0) {
     hands[target] = hands[target]!.filter((c) => rankOfCard(c) !== rank);
     hands[seat] = [...hands[seat]!, ...given];
+    stats.taken[seat]! += given.length;
   } else {
     const [d, rest] = draw(deck, 1);
     deck = rest;
+    drew = d[0] ?? null;
     hands[seat] = [...hands[seat]!, ...d];
-    lucky = d.length === 1 && rankOfCard(d[0]!) === rank;
-    if (!lucky) turn = (seat + 1) % n;
   }
+  const lucky = drew !== null && rankOfCard(drew) === rank;
+  if (lucky) stats.lucky[seat]!++;
+  else if (given.length === 0) turn = (seat + 1) % n;
   const made = takeBooks(hands, books, seat);
-  for (const r of made) for (const k of known) k.splice(0, k.length, ...k.filter((x) => x !== r));
-  return settle({ ...s, hands, deck, books, known, turn, last: { asker: seat, target, rank, got: given.length, lucky, books: made }, moves: s.moves + 1 });
+  for (const k of known) for (const r of made) if (k.includes(r)) k.splice(k.indexOf(r), 1);
+  const done = settle({ ...s, hands, deck, books, known, turn, stats, moves: s.moves + 1 });
+  const e: GFEvent = { asker: seat, target, rank, got: given.length, fished: drew !== null, lucky, books: made, refills: done.refills };
+  const last: GFLast = { ...e, drew, tempo: Math.round((s.bots[seat] ? 75 : 100) * (s.settings.pace === 'quick' ? 0.6 : 1)), again: !s.bots[seat] && !done.s.over && done.s.turn === seat };
+  // The end, too, waits until the last fish has jumped.
+  const wait = !s.bots.every(Boolean);
+  return { ...done.s, last, log: [...s.log, e], over: done.s.over && !wait, restUntil: wait ? now + beats(last).end : 0 };
+}
+
+const allCaught = (s: GFState) => s.books.reduce((a, b) => a + b.length, 0) === 13;
+
+export function tick(s: GFState, now: number): GFState | null {
+  if (s.restUntil === 0 || now < s.restUntil) return null;
+  return { ...s, restUntil: 0, over: allCaught(s) };
 }
 
 export function view(s: GFState, seat: Seat | null): GFView {
+  const memory = s.settings.memory;
+  const l = s.last;
   return {
     hands: s.hands.map((h, i) => (seat === null || seat === i || s.over ? h.slice() : h.length)),
     deck: s.deck.length,
     books: s.books,
-    known: s.known,
+    known: memory ? s.known : null,
+    recent: memory ? s.log.slice(-RECENT) : [],
     turn: s.turn,
-    last: s.last,
+    last: l && { ...l, drew: seat === null || seat === l.asker ? l.drew : null },
+    resting: s.restUntil > 0,
     moves: s.moves,
     over: s.over,
     names: s.names,
+    stats: s.over ? s.stats : null,
   };
 }
 
 const isRank = (x: unknown): x is string => typeof x === 'string' && x.length === 1 && RANKS.includes(x);
 const isRankList = (x: unknown): x is string[] => Array.isArray(x) && x.length <= 13 && x.every(isRank);
+const isEvent = (x: unknown, n: number): boolean =>
+  isObj(x) &&
+  isInt(x.asker, 0, n - 1) &&
+  isInt(x.target, 0, n - 1) &&
+  isRank(x.rank) &&
+  isInt(x.got, 0, 3) &&
+  typeof x.fished === 'boolean' &&
+  typeof x.lucky === 'boolean' &&
+  isRankList(x.books) &&
+  Array.isArray(x.refills) &&
+  x.refills.length <= n &&
+  isIntArray(x.refills, null, 0, n - 1);
 
 export function parseView(x: unknown): GFView | null {
   if (!isObj(x)) return null;
-  const { hands, deck, books, known, turn, last, moves, over, names } = x;
+  const { hands, deck, books, known, recent, turn, last, resting, moves, over, names, stats } = x;
   if (!Array.isArray(hands) || hands.length < 2 || hands.length > 6) return null;
   const n = hands.length;
+  const perSeat = (l: unknown) => Array.isArray(l) && l.length === n && l.every(isRankList);
   if (!hands.every((h) => isInt(h, 0, 52) || parseCards(h, 52) !== null)) return null;
-  if (!isInt(deck, 0, 52) || !isInt(turn, 0, n - 1) || !isInt(moves, 0, 1e6) || typeof over !== 'boolean') return null;
-  if (!Array.isArray(books) || books.length !== n || !books.every(isRankList)) return null;
-  if (!Array.isArray(known) || known.length !== n || !known.every(isRankList)) return null;
+  if (!isInt(deck, 0, 52) || !isInt(turn, 0, n - 1) || !isInt(moves, 0, 1e6) || typeof over !== 'boolean' || typeof resting !== 'boolean') return null;
+  if (!perSeat(books) || (known !== null && !perSeat(known))) return null;
   if (!Array.isArray(names) || names.length !== n || !names.every((s) => typeof s === 'string' && s.length <= 40)) return null;
+  if (!Array.isArray(recent) || recent.length > RECENT || !recent.every((e) => isEvent(e, n))) return null;
   if (last !== null) {
-    if (!isObj(last)) return null;
-    if (!isInt(last.asker, 0, n - 1) || !isInt(last.target, 0, n - 1) || !isRank(last.rank) || !isInt(last.got, 0, 4)) return null;
-    if (typeof last.lucky !== 'boolean' || !isRankList(last.books)) return null;
+    if (!isEvent(last, n) || !isObj(last)) return null;
+    if ((last.drew !== null && !isCard(last.drew)) || !isInt(last.tempo, 10, 100) || typeof last.again !== 'boolean') return null;
   }
+  if (stats !== null && !(isObj(stats) && [stats.lucky, stats.remembered, stats.taken].every((l) => isIntArray(l, n, 0, 999)))) return null;
   return x as unknown as GFView;
 }
 
 export function summary(v: GFView): ViewSummary {
   const scores = v.books.map((b) => b.length);
-  let status: string | undefined;
   const e = v.last;
-  if (e) {
-    const who = v.names[e.asker] ?? '?';
-    const from = v.names[e.target] ?? '?';
-    const r = cardLabel(e.rank + 'S').slice(0, -1);
-    status = e.got > 0 ? `${from} gave ${who} ${e.got}× ${r}` : e.lucky ? `${who} fished the ${r} they wanted!` : `${from}: "Go fish!" (${who} asked for ${r}s)`;
-    if (e.books.length) status += ` · book of ${e.books.map((b) => cardLabel(b + 'S').slice(0, -1)).join(', ')}`;
-  }
-  if (!v.over) return { toAct: [v.turn], scores, status, outcome: null, lingerMs: e ? 2000 : undefined }; // see what you fished
+  // Only the question while the picture is running: the answer must not stand in the title bar before it is given.
+  if (!v.over) return { toAct: v.resting && !e?.again ? [] : [v.turn], scores, status: v.resting && e ? `${v.names[e.asker]} asks ${v.names[e.target]} for ${rankWords(e.rank)}` : undefined, outcome: null, lingerMs: e ? LINGER_MS : undefined };
   const best = Math.max(...scores);
-  const winners = scores.map((x, i) => (x === best ? i : -1)).filter((i) => i >= 0);
-  return { toAct: [], scores, status, outcome: { winners, text: `${winners.map((w) => v.names[w]).join(' & ')} ${winners.length > 1 ? 'tie' : 'wins'} with ${best} books` } };
+  const winners = scores.flatMap((x, i) => (x === best ? [i] : []));
+  const who = winners.map((w) => v.names[w]).join(' & ');
+  return { toAct: [], scores, status: 'The pond is empty', outcome: { winners, text: `${who} ${winners.length > 1 ? 'share first place' : 'wins'} with ${best} fish on ${winners.length > 1 ? 'each' : 'the'} string` }, lingerMs: END_MS };
 }
 
 export const engine: GameEngine<GFState, GFAction, GFView, GFSettings> = {
@@ -217,10 +337,11 @@ export const engine: GameEngine<GFState, GFAction, GFView, GFSettings> = {
     if (!isObj(x) || x.t !== 'ask' || !isInt(x.target, 0, 5) || !isRank(x.rank)) return null;
     return { t: 'ask', target: x.target, rank: x.rank };
   },
-  apply: (s, seat, a) => ask(s, seat, a.target, a.rank),
+  apply: (s, seat, a, now) => ask(s, seat, a.target, a.rank, now),
+  tick,
   view,
   parseView,
   summary,
   bot: botMove,
-  botDelayMs: 900,
+  botDelayMs: 700,
 };
