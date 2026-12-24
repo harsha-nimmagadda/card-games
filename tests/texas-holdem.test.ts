@@ -4,7 +4,7 @@ import { makeRng } from '../src/games/rng';
 import type { BotLevel, PlayerInfo } from '../src/games/types';
 import game from '../src/games/texas-holdem';
 import { botMove } from '../src/games/texas-holdem/bot';
-import { apply, init, tick, view, type THSettings, type THState } from '../src/games/texas-holdem/engine';
+import { apply, describePots, init, startNextHand, tick, view, type THSettings, type THState } from '../src/games/texas-holdem/engine';
 import { cardToInt, evaluateHand, HandCategory, score7Fast } from '../src/games/texas-holdem/handEval';
 import { MatchRunner } from '../src/shell/runner';
 
@@ -362,6 +362,96 @@ describe('texas holdem engine rules', () => {
   });
 });
 
+describe('texas holdem short blinds, runouts and stats', () => {
+  const defaultSt: THSettings = { startingStack: 1000, bigBlind: 20, doubleBlinds: true, matchLength: 'elimination', turnTimer: 0 };
+  /** Deal hand 2 with the given stacks. */
+  const nextHand = (n: number, stacks: number[]): THState => startNextHand({ ...init(players(n), defaultSt, 5, 1000), phase: 'handOver', stacks }, 2000);
+  const sum = (a: number[]) => a.reduce((x, y) => x + y, 0);
+
+  it('a big blind who is short on chips does not lower the price to call', () => {
+    const probe = nextHand(4, [1000, 1000, 1000, 1000]);
+    const stacks = [1000, 1000, 1000, 1000];
+    stacks[probe.bbSeat] = 5;
+    const s = nextHand(4, stacks);
+    expect(s.bets[s.bbSeat]).toBe(5);
+    expect(s.allIn[s.bbSeat]).toBe(true);
+    const v = view(s, s.turn);
+    expect(v.toCall).toBe(20);
+    expect(v.minRaiseTo).toBe(40);
+  });
+
+  it('heads-up, nobody is asked to call more than a short blind can win', () => {
+    const probe = nextHand(2, [1000, 1000]);
+    const stacks = [1000, 1000];
+    stacks[probe.bbSeat] = 5; // less than the small blind already posted
+    const s = nextHand(2, stacks);
+    expect(s.runout).toBe(true);
+    expect(s.turn).toBe(-1);
+    expect(sum(s.stacks) + sum(s.totalBets)).toBe(1005);
+    expect(sum(s.totalBets)).toBe(10); // the uncalled part went back
+  });
+
+  it('deals an all-in street by street, with live hands face up and folded ones hidden', () => {
+    let s = init(players(3), defaultSt, 5, 1000);
+    const folder = s.turn;
+    s = apply(s, folder, { t: 'fold' }, 1000)!;
+    s = apply(s, s.turn, { t: 'allin' }, 1000)!;
+    const caller = s.turn;
+    s = apply(s, caller, { t: 'call' }, 1000)!;
+    expect(s.runout).toBe(true);
+    const v = view(s, folder);
+    expect(v.holeCards.filter((h) => Array.isArray(h))).toHaveLength(3); // two live hands and my own
+    expect(typeof view(s, caller).holeCards[folder]).toBe('number');
+    expect(game.engine.parseView(JSON.parse(JSON.stringify(v)))).toEqual(v);
+    expect(game.engine.summary(v).toAct).toEqual([]);
+
+    const seen: number[] = [s.community.length];
+    let now = 1000;
+    for (let i = 0; i < 200 && s.phase === 'play'; i++) {
+      now += 200;
+      const nx = tick(s, now);
+      if (!nx) continue;
+      s = nx;
+      if (s.community.length !== seen[seen.length - 1]) seen.push(s.community.length);
+    }
+    expect(seen).toEqual([0, 3, 4, 5]);
+    expect(s.phase).not.toBe('play');
+    expect(s.runout).toBe(false);
+    expect(sum(s.stacks)).toBe(3000);
+  });
+
+  it('does not offer a raise when every rival is all-in', () => {
+    let s = init(players(2), { ...defaultSt }, 5, 1000);
+    s = { ...s, stacks: s.stacks.map((c, i) => (i === s.turn ? 300 : c)) };
+    s = apply(s, s.turn, { t: 'allin' }, 1000)!;
+    const v = view(s, s.turn);
+    expect(v.toCall).toBeGreaterThan(0);
+    expect(v.canRaise).toBe(false);
+  });
+
+  it('names every side pot winner', () => {
+    const pots = [
+      { amount: 300, winners: [0], handName: 'Flush, Ace high', winningCards: [] },
+      { amount: 80, winners: [1, 2], handName: 'Pair of Tens', winningCards: [] },
+    ];
+    expect(describePots(pots, ['Ana', 'Ben', 'Cy'])).toBe('Ana wins 300 with Flush, Ace high · side pot: Ben & Cy split 80 with Pair of Tens');
+  });
+
+  it('keeps match stats for the results screen and only sends them when the match is over', async () => {
+    const r = new MatchRunner(game, players(3, 'normal'), { ...defaultSt, startingStack: 500 }, { manual: true });
+    await playMatch(r, 40000);
+    const v = view(r.state as THState, 0);
+    expect(v.stats!.history[0]).toEqual([500, 500, 500]);
+    expect(v.stats!.history[v.stats!.history.length - 1]).toEqual(v.stacks);
+    for (const row of v.stats!.history) expect(sum(row)).toBe(1500);
+    expect(v.stats!.biggestPot!.amount).toBeGreaterThan(0);
+    expect(v.stats!.bestHand!.cards).toHaveLength(5);
+    expect(game.engine.parseView(JSON.parse(JSON.stringify(v)))).toEqual(v);
+    expect(view(init(players(3), defaultSt, 1, 0), 0).stats).toBeNull();
+    r.stop();
+  });
+});
+
 describe('texas holdem bots & MatchRunner', () => {
   it.each([2, 3, 6])('bots finish a %i-player 30-hand match and conserve chips every hand', async (n) => {
     const r = new MatchRunner(
@@ -416,25 +506,26 @@ describe('texas holdem bots & MatchRunner', () => {
     expect(dt).toBeLessThan(50);
   });
 
-  it('hard bot beats easy bot over matches', async () => {
-    let hardWins = 0;
-    const matches = 40; // hard wins ~84%
+  /** Share of seeded 30-hand matches won by the first level, seats swapped every match. */
+  const duel = (a: BotLevel, b: BotLevel, matches: number): number => {
+    let won = 0;
     for (let g = 0; g < matches; g++) {
-      const ps: PlayerInfo[] = [
-        { seat: 0, name: 'Hard', kind: 'bot', botLevel: 'hard' },
-        { seat: 1, name: 'Easy', kind: 'bot', botLevel: 'easy' },
-      ];
-      const r = new MatchRunner(
-        game,
-        ps,
-        { startingStack: 500, bigBlind: 20, doubleBlinds: true, matchLength: '30hands', turnTimer: 0 },
-        { manual: true },
-      );
-      await playMatch(r);
-      const st = r.state as THState;
-      if (st.stacks[0]! > st.stacks[1]!) hardWins++;
-      r.stop();
+      const hero = g % 2;
+      const st: THSettings = { startingStack: 1000, bigBlind: 20, doubleBlinds: true, matchLength: '30hands', turnTimer: 0 };
+      const rng = makeRng(g * 31 + 5);
+      let s = init(players(2, 'normal'), st, 7919 * (g >> 1) + 1, 0);
+      while (s.phase !== 'over') {
+        const seat = s.phase === 'handOver' ? 0 : s.turn;
+        s = apply(s, seat, game.engine.bot(s, seat, seat === hero ? a : b, rng, 0)!, 0)!;
+      }
+      if (s.stacks[hero]! > s.stacks[1 - hero]!) won++;
     }
-    expect(hardWins).toBeGreaterThanOrEqual(26);
+    return won / matches;
+  };
+
+  it('each bot level is clearly stronger than the one below', () => {
+    expect(duel('hard', 'normal', 160)).toBeGreaterThan(0.57);
+    expect(duel('hard', 'easy', 100)).toBeGreaterThan(0.72);
+    expect(duel('normal', 'easy', 100)).toBeGreaterThan(0.65);
   });
 });
