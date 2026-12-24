@@ -2,12 +2,11 @@
  * Least Count bots (easy / normal / hard).
  * Bots inspect ONLY `view(s, seat)` — never other players' hidden hands or deck order.
  */
-import { isJoker, makeCard, SUITS, type Card } from '../../cards/deck';
+import { makeCard, SUITS, type Card } from '../../cards/deck';
 import type { BotLevel, Rng, Seat } from '../types';
 import {
   canShow,
   cardValue,
-  cutRankOf,
   handValue,
   isActiveJoker,
   rankKey,
@@ -36,39 +35,6 @@ function nextActiveSeat(from: Seat, eliminated: readonly boolean[]): Seat {
     if (!eliminated[s]) return s;
   }
   return from;
-}
-
-function avgUnseenValue(v: LCView, myHand: readonly Card[]): number {
-  const n = v.names.length;
-  const decks = n >= 5 ? 2 : 1;
-  const cutRank = cutRankOf(v.cutJoker);
-  let totalPts = 0;
-  let totalCards = decks * 52 + (v.settings.printedJokers ? decks * 2 : 0);
-
-  for (let r = 1; r <= 13; r++) {
-    const sample = makeCard(r, SUITS[0]!);
-    const val = cardValue(sample, v.settings, v.cutJoker);
-    totalPts += val * 4 * decks;
-  }
-  if (cutRank) {
-    // Cut joker card itself is out of play, already 0 pts; adjust count by 1.
-    totalCards -= 1;
-  }
-
-  const seen: Card[] = [...myHand, ...v.prevDiscard, ...v.currentDiscard];
-  for (let i = 0; i < n; i++) {
-    for (const c of v.knownInHand[i] ?? []) seen.push(c);
-  }
-
-  let seenPts = 0;
-  let seenCount = 0;
-  for (const c of seen) {
-    seenPts += cardValue(c, v.settings, v.cutJoker);
-    seenCount++;
-  }
-  const remCards = Math.max(1, totalCards - seenCount);
-  const remPts = Math.max(0, totalPts - seenPts);
-  return remPts / remCards;
 }
 
 function estimateOpponents(
@@ -137,7 +103,7 @@ function easyMove(v: LCView, seat: Seat, rng: Rng): LCAction {
   const hand = v.hands[seat] as Card[];
   if (v.subPhase === 'discard') {
     const total = handValue(hand, v.settings, v.cutJoker);
-    if (canShow(v, seat) && (total <= 3 || rng.next() < 0.4)) return { t: 'show' };
+    if (canShow(v, seat) && (total <= 5 || rng.next() < 0.5)) return { t: 'show' };
     const nonJokers = hand.filter((c) => !isActiveJoker(c, v.cutJoker));
     const pool = nonJokers.length > 0 ? nonJokers : hand;
     const maxVal = Math.max(...pool.map((c) => cardValue(c, v.settings, v.cutJoker)));
@@ -146,11 +112,11 @@ function easyMove(v: LCView, seat: Seat, rng: Rng): LCAction {
     const one = pickFrom[rng.int(pickFrom.length)]!;
     // Sometimes notices it can throw the whole set of that rank.
     const set = pool.filter((c) => c[0] === one[0]);
-    return { t: 'discard', cards: set.length > 1 && rng.next() < 0.6 ? set : [one] };
+    return { t: 'discard', cards: set.length > 1 && rng.next() < 0.85 ? set : [one] };
   }
 
-  const low = v.prevDiscard.find((c) => cardValue(c, v.settings, v.cutJoker) <= 2);
-  if (low && rng.next() < 0.7) return { t: 'pickDiscard', card: low };
+  const low = v.prevDiscard.find((c) => cardValue(c, v.settings, v.cutJoker) <= 3 || hand.some((k) => k[0] === c[0] && cardValue(c, v.settings, v.cutJoker) <= 7));
+  if (low && rng.next() < 0.8) return { t: 'pickDiscard', card: low };
   if (v.deck > 0 || v.discardCount > 0) return { t: 'pickDeck' };
   return { t: 'pickDiscard', card: v.prevDiscard[0]! };
 }
@@ -194,95 +160,147 @@ function normalMove(v: LCView, seat: Seat, rng: Rng): LCAction {
   return { t: 'pickDiscard', card: best!.card };
 }
 
-function hardMove(v: LCView, seat: Seat): LCAction {
+/** Hard bot's judgement, tuned by search over seeded matches. */
+export const HARD = {
+  /** How much a group costs for every extra turn it stays. */
+  next: 4,
+  card: 1.2,
+  /** Care about what the next player can take. */
+  feed: 0.5,
+  /** Extra cards a rival is imagined to have chosen from, per turn. */
+  keep: 1.2,
+  /** Call Show from this chance of being lowest, a little less every turn after the fifth. */
+  sure: 0.7,
+  wait: 0.03,
+  samples: 160,
+};
+
+/** Every rank not visible to this seat, with how many are left: [value, rank, count]. */
+function unseenRanks(v: LCView, hand: readonly Card[]): { rank: string; value: number; n: number }[] {
+  const decks = v.names.length >= 5 ? 2 : 1;
+  const left = new Map<string, number>();
+  for (let r = 1; r <= 13; r++) left.set(makeCard(r, SUITS[0]!)[0]!, 4 * decks);
+  if (v.settings.printedJokers) left.set('X', 2 * decks);
+  const seen = [...hand, ...v.prevDiscard, ...v.currentDiscard, ...v.knownInHand.flatMap((k, i) => (Array.isArray(v.hands[i]) ? [] : k))];
+  if (v.cutJoker) seen.push(v.cutJoker);
+  for (const c of seen) left.set(rankKey(c), Math.max(0, (left.get(rankKey(c)) ?? 0) - 1));
+  return [...left].filter(([, n]) => n > 0).map(([rank, n]) => ({ rank, n, value: cardValue((rank === 'X' ? 'X1' : `${rank}S`) as Card, v.settings, v.cutJoker) }));
+}
+
+/**
+ * How heavy a hand is, counted in throws: one rank leaves per turn, heaviest first, so the second group stays one turn longer
+ * than the first, the third two turns, and so on. Pairs come out light without a special rule.
+ */
+function weight(ranks: Map<string, { value: number; n: number }>): number {
+  const groups: number[] = [];
+  let cards = 0;
+  for (const { value, n } of ranks.values()) {
+    groups.push(value * n);
+    cards += n;
+  }
+  groups.sort((a, b) => b - a);
+  let sum = HARD.card * cards;
+  groups.forEach((g, i) => (sum += g * (1 + HARD.next * i)));
+  return sum;
+}
+
+function hardMove(v: LCView, seat: Seat, rng: Rng): LCAction {
   const hand = v.hands[seat] as Card[];
-  const avg = avgUnseenValue(v, hand);
-  const myTotal = handValue(hand, v.settings, v.cutJoker);
+  const unseen = unseenRanks(v, hand);
+  const pool = unseen.reduce((a, r) => a + r.n, 0);
+  const tally = (cards: readonly Card[]) => {
+    const m = new Map<string, { value: number; n: number }>();
+    for (const c of cards) {
+      const e = m.get(rankKey(c));
+      if (e) e.n++;
+      else m.set(rankKey(c), { value: cardValue(c, v.settings, v.cutJoker), n: 1 });
+    }
+    return m;
+  };
+  const withCard = (m: Map<string, { value: number; n: number }>, rank: string, value: number): number => {
+    const e = m.get(rank);
+    if (e) e.n++;
+    else m.set(rank, { value, n: 1 });
+    const out = weight(m);
+    if (e) e.n--;
+    else m.delete(rank);
+    return out;
+  };
+  const deckWeight = (m: Map<string, { value: number; n: number }>): number => unseen.reduce((a, r) => a + r.n * withCard(m, r.rank, r.value), 0) / Math.max(1, pool);
+  const deckLeft = v.deck > 0 || v.discardCount > 0;
 
-  if (v.subPhase === 'discard') {
-    if (canShow(v, seat)) {
-      const activeCount = v.eliminated.filter((e) => !e).length;
-      const { minEst, minRisk, exactKnownBeatOrTie } = estimateOpponents(v, seat, avg, true);
-      if (!exactKnownBeatOrTie) {
-        const turns = v.turnsPlayed[seat] ?? 0;
-        const urgency = Math.max(0, turns - 6) * 0.5;
-        const margin = 2.4 + Math.max(0, activeCount - 2) * 0.7 - urgency;
-        const nearElimPenalty = v.settings.elim !== 'off' && v.scores[seat]! + v.settings.penalty >= v.settings.elim ? 1.5 : 0;
-        if (myTotal === 0) {
-          if (minRisk > 0.5 || turns >= 10) return { t: 'show' };
-        } else if (myTotal <= 3 && (minRisk >= myTotal || turns >= 10)) {
-          return { t: 'show' };
-        } else if (myTotal < minEst - margin - nearElimPenalty) {
-          return { t: 'show' };
-        } else if (hand.length === 1 && myTotal <= avg - 1.5 && myTotal <= minEst + urgency) {
-          return { t: 'show' };
-        }
+  if (v.subPhase === 'pick') {
+    const m = tally(hand);
+    let best: Card | null = null;
+    let bestW = deckLeft ? deckWeight(m) : Infinity;
+    for (const c of v.prevDiscard) {
+      const w = withCard(m, rankKey(c), cardValue(c, v.settings, v.cutJoker));
+      if (w < bestW) {
+        bestW = w;
+        best = c;
       }
     }
-
-    const nextSeat = nextActiveSeat(seat, v.eliminated);
-    const nextKnownRanks = new Set((v.knownInHand[nextSeat] ?? []).map(rankKey));
-    const groups = groupByRank(hand);
-    const bestPrevPick = chooseBestPickCard(v.prevDiscard, v.settings, v.cutJoker);
-
-    let bestGroup: Card[] | null = null;
-    let bestScore = -1e9;
-    for (const [rk, grp] of groups.entries()) {
-      const pts = grp.reduce((sum, c) => sum + cardValue(c, v.settings, v.cutJoker), 0);
-      if (pts === 0) continue;
-
-      // Dumping a set reduces hand size by multiple cards in one turn.
-      let score = pts + (grp.length - 1) * 3.0;
-
-      // If we are about to pick a card of this same rank from prevDiscard? No, we pick from prevDiscard
-      // after discarding, so if prevDiscard has a low card matching ANOTHER group, keep that other group?
-      // Actually keeping low pairs is only useful if prevDiscard has a low match (< avg); don't penalize high sets.
-      if (bestPrevPick && rankKey(bestPrevPick.card) === rk && bestPrevPick.value <= 4) {
-        score -= 1.5;
-      }
-
-      // Avoid feeding the next player a rank they visibly picked up or a very low card if equal.
-      if (nextKnownRanks.has(rk)) score -= 2.5;
-      if (pts <= 3 && grp.length === 1) score -= 2.0;
-
-      // If dumping a single big card immediately drops us <= showLimit while keeping 2+ turns away is worse,
-      // value exact point drop slightly more when near showLimit.
-      if (myTotal - pts <= v.settings.showLimit) score += 2.0;
-
-      if (score > bestScore) {
-        bestScore = score;
-        bestGroup = grp;
-      }
-    }
-
-    if (!bestGroup) {
-      // Only jokers left (total is already 0, maybe first turn of the round): discard a printed joker if any, else 1 card.
-      const printed = hand.find((c) => isJoker(c));
-      bestGroup = [printed ?? hand[0]!];
-    }
-    return { t: 'discard', cards: bestGroup };
+    return best ? { t: 'pickDiscard', card: best } : { t: 'pickDeck' };
   }
 
-  // Pick phase: compare best card in prevDiscard against expected deck draw.
-  const best = chooseBestPickCard(v.prevDiscard, v.settings, v.cutJoker);
-  const deckAvailable = v.deck > 0 || v.discardCount > 0;
-
-  if (best) {
-    if (!deckAvailable) return { t: 'pickDiscard', card: best.card };
-    const rk = rankKey(best.card);
-    const matchesInHand = hand.filter((c) => rankKey(c) === rk).length;
-    const reachesShow = myTotal + best.value <= v.settings.showLimit;
-
-    // Always take 0-3 (and <= 3 is strictly low).
-    if (best.value <= 3) return { t: 'pickDiscard', card: best.card };
-    // Take 4 if it's notably better than an average deck draw or helps reach show / build a set.
-    if (best.value <= avg - 1.5) return { t: 'pickDiscard', card: best.card };
-    // If it matches a rank we already hold and isn't terribly high, take it to dump the whole set next turn!
-    if (matchesInHand >= 1 && best.value <= Math.min(8, avg + 1.0)) return { t: 'pickDiscard', card: best.card };
-    if (reachesShow && best.value <= 4) return { t: 'pickDiscard', card: best.card };
+  if (canShow(v, seat)) {
+    const p = chanceLowest(v, seat, handValue(hand, v.settings, v.cutJoker), unseen, rng);
+    const turns = v.turnsPlayed[seat] ?? 0;
+    if (p >= HARD.sure - Math.max(0, turns - 5) * HARD.wait) return { t: 'show' };
   }
 
-  return { t: 'pickDeck' };
+  const next = nextActiveSeat(seat, v.eliminated);
+  const nextKnown = new Set((v.knownInHand[next] ?? []).map(rankKey));
+  const groups = groupByRank(hand);
+  const avg = unseen.reduce((a, r) => a + r.n * r.value, 0) / Math.max(1, pool);
+  let bestCards: Card[] = [hand[0]!];
+  let bestScore = Infinity;
+  for (const [rank, grp] of groups) {
+    const m = tally(hand.filter((c) => rankKey(c) !== rank));
+    let w = deckLeft ? deckWeight(m) : Infinity;
+    for (const c of v.prevDiscard) w = Math.min(w, withCard(m, rankKey(c), cardValue(c, v.settings, v.cutJoker)));
+    // What the next player may take.
+    const value = cardValue(grp[0]!, v.settings, v.cutJoker);
+    w += HARD.feed * (Math.max(0, avg - value) + (nextKnown.has(rank) ? 3 : 0));
+    if (w < bestScore) {
+      bestScore = w;
+      bestCards = grp;
+    }
+  }
+  return { t: 'discard', cards: bestCards };
+}
+
+/**
+ * Chance that my total is strictly the lowest. Hidden hands are imagined from the cards nobody has shown: each player has had
+ * some turns to throw high cards, so they get extra cards and keep the low ones.
+ */
+function chanceLowest(v: LCView, seat: Seat, total: number, unseen: { value: number; n: number }[], rng: Rng): number {
+  const rivals = v.names.map((_, i) => i).filter((i) => i !== seat && !v.eliminated[i]);
+  const pool = unseen.flatMap((r) => Array.from({ length: r.n }, () => r.value));
+  const info = rivals.map((i) => {
+    const h = v.hands[i]!;
+    const count = typeof h === 'number' ? h : h.length;
+    const known = (v.knownInHand[i] ?? []).slice(0, count);
+    return { sure: known.reduce((a, c) => a + cardValue(c, v.settings, v.cutJoker), 0), hidden: count - known.length, extra: Math.min(12, (v.turnsPlayed[i] ?? 0) * HARD.keep) };
+  });
+  let good = 0;
+  for (let k = 0; k < HARD.samples; k++) {
+    let ok = true;
+    for (const r of info) {
+      const more = Math.floor(r.extra) + (rng.next() < r.extra % 1 ? 1 : 0);
+      const got: number[] = [];
+      for (let i = 0; i < r.hidden + more; i++) got.push(pool.length ? pool[rng.int(pool.length)]! : 5);
+      got.sort((a, b) => a - b);
+      let sum = r.sure;
+      for (let i = 0; i < r.hidden; i++) sum += got[i]!;
+      if (sum <= total) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) good++;
+  }
+  return good / HARD.samples;
 }
 
 export function botMove(s: LCState, seat: Seat, level: BotLevel, rng: Rng): LCAction | null {
@@ -297,8 +315,7 @@ export function botMove(s: LCState, seat: Seat, level: BotLevel, rng: Rng): LCAc
     case 'normal':
       return normalMove(v, seat, rng);
     case 'hard':
-      // Two hard bots can trade the same cards back and forth forever; after a long round fall back to the simpler
-      // strategy, which keeps drawing fresh cards and always converges.
-      return (v.turnsPlayed[seat] ?? 0) > 20 ? normalMove(v, seat, rng) : hardMove(v, seat);
+      // Two careful bots could wait for each other forever; after a long round fall back to the simpler strategy.
+      return (v.turnsPlayed[seat] ?? 0) > 20 ? normalMove(v, seat, rng) : hardMove(v, seat, rng);
   }
 }

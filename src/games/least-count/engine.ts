@@ -3,13 +3,16 @@
  * Try to hold the lowest hand total. Call Show (from your 2nd turn) when your count <= the show limit,
  * or discard one card / a same-rank set and pick one card from the deck or the previous player's discard.
  */
-import { draw, isCard, isJoker, parseCards, rankOf, removeCards, shuffledDeck, type Card } from '../../cards/deck';
+import { cardLabel, draw, isCard, isJoker, parseCards, rankOf, removeCards, shuffledDeck, type Card } from '../../cards/deck';
 import { makeRng } from '../rng';
-import type { GameEngine, PlayerInfo, Seat, ViewSummary } from '../types';
-import { isInt, isObj } from '../util';
+import type { BotLevel, GameEngine, PlayerInfo, Seat, ViewSummary } from '../types';
+import { isInt, isIntArray, isObj } from '../util';
 import { botMove } from './bot';
 
-export const ROUND_OVER_MS = 6000;
+/** Long enough to weigh six hands one after the other and read the result. */
+export const ROUND_OVER_MS = 9000;
+/** Only bots are left: just time for the weigh-in. */
+const FAST_ROUND_OVER_MS = 4500;
 
 export interface LCSettings {
   deal: 5 | 7;
@@ -27,7 +30,7 @@ export const DEFAULT_SETTINGS: LCSettings = {
   deal: 7,
   showLimit: 10,
   penalty: 40,
-  elim: 200,
+  elim: 100,
   rounds: 5,
   face: '11-13',
   printedJokers: true,
@@ -88,11 +91,25 @@ export interface LCRoundResult {
   roundPoints: number[];
 }
 
+/** Facts for the results screen. */
+export interface LCStats {
+  /** Penalty points per seat, at the start and after every round. */
+  history: number[][];
+  roundsWon: number[];
+  wrongShows: number[];
+  lightest: { seat: Seat; total: number; round: number } | null;
+}
+
 export type LCPhase = 'play' | 'roundOver' | 'over';
 export type LCSubPhase = 'discard' | 'pick';
 
 export interface LCState {
   names: string[];
+  /** Bot level per seat, null for a person. */
+  bots: (BotLevel | null)[];
+  stats: LCStats;
+  /** This round was dealt again because nobody could show for too long. */
+  redealt: boolean;
   settings: LCSettings;
   hands: Card[][];
   deck: Card[];
@@ -126,7 +143,9 @@ export type LCAction =
   | { t: 'pickDeck' }
   | { t: 'pickDiscard'; card: Card }
   | { t: 'show' }
-  | { t: 'next' };
+  | { t: 'next' }
+  /** A knocked-out person, once only bots are left: play the match out at once. */
+  | { t: 'skip' };
 
 export interface LCView {
   names: string[];
@@ -150,6 +169,11 @@ export interface LCView {
   last: LCEvent | null;
   roundResult: LCRoundResult | null;
   moves: number;
+  redealt: boolean;
+  /** Only bots are left in the match. */
+  canSkip: boolean;
+  /** Only once the match is over. */
+  stats: LCStats | null;
 }
 
 export function cutRankOf(cutJoker: Card | null): string | null {
@@ -209,16 +233,10 @@ function nextActive(from: Seat, eliminated: readonly boolean[]): Seat {
   return from;
 }
 
-function dealRound(
-  names: string[],
-  settings: LCSettings,
-  scores: number[],
-  eliminated: boolean[],
-  dealer: Seat,
-  round: number,
-  moves: number,
-  seed: number,
-): LCState {
+type Match = Pick<LCState, 'names' | 'bots' | 'settings' | 'scores' | 'eliminated' | 'stats'>;
+
+function dealRound(m: Match, dealer: Seat, round: number, moves: number, seed: number, redealt = false): LCState {
+  const { names, bots, settings, scores, eliminated, stats } = m;
   const rng = makeRng(seed);
   const n = names.length;
   const decks = n >= 5 ? 2 : 1;
@@ -245,6 +263,9 @@ function dealRound(
   const turn = nextActive(dealer, eliminated);
   return {
     names,
+    bots,
+    stats,
+    redealt,
     settings,
     hands,
     deck,
@@ -273,11 +294,16 @@ export function init(players: PlayerInfo[], settings: LCSettings, seed: number):
   const rng = makeRng(seed);
   const n = players.length;
   const dealer = rng.int(n);
+  const zeros = () => Array.from({ length: n }, () => 0);
   return dealRound(
-    players.map((p) => p.name),
-    settings,
-    Array.from({ length: n }, () => 0),
-    Array.from({ length: n }, () => false),
+    {
+      names: players.map((p) => p.name),
+      bots: players.map((p) => (p.kind === 'bot' ? (p.botLevel ?? 'normal') : null)),
+      settings,
+      scores: zeros(),
+      eliminated: zeros().map(() => false),
+      stats: { history: [zeros()], roundsWon: zeros(), wrongShows: zeros(), lightest: null },
+    },
     dealer,
     1,
     0,
@@ -338,7 +364,7 @@ function finishPick(
 
   // Safety valve: a round that drags on (players trading the same cards) is redealt by the same dealer, no points.
   if (turnsPlayed.reduce((a, b) => a + b, 0) > MAX_ROUND_TURNS) {
-    return dealRound(s.names, s.settings, s.scores, s.eliminated, s.dealer, s.round, s.moves + 1, rngState);
+    return dealRound(s, s.dealer, s.round, s.moves + 1, rngState, true);
   }
   const nextTurn = nextActive(seat, s.eliminated);
   return {
@@ -433,22 +459,51 @@ export function callShow(s: LCState, seat: Seat, now: number): LCState | null {
   const alive = eliminated.filter((e) => !e).length;
   const over = elimLimit !== 'off' ? alive <= 1 : s.round >= s.settings.rounds;
 
+  const bump = (list: number[], yes: boolean) => list.map((c, i) => c + (yes && i === seat ? 1 : 0));
+  const st = s.stats;
+  const stats: LCStats = {
+    history: [...(st.history.length >= 400 ? st.history.filter((_, i) => i % 2 === 0) : st.history), scores],
+    roundsWon: bump(st.roundsWon, !wrongShow),
+    wrongShows: bump(st.wrongShows, wrongShow),
+    lightest: !wrongShow && (!st.lightest || callerTotal < st.lightest.total) ? { seat, total: callerTotal, round: s.round } : st.lightest,
+  };
+
   return {
     ...s,
+    stats,
     scores,
     eliminated,
     phase: over ? 'over' : 'roundOver',
     last: { type: 'show', seat, wrongShow, callerTotal },
     roundResult: { caller: seat, wrongShow, handTotals, roundPoints },
-    roundEndsAt: over ? 0 : now + ROUND_OVER_MS,
+    roundEndsAt: over ? 0 : now + (onlyBotsLeft(s) ? FAST_ROUND_OVER_MS : ROUND_OVER_MS),
     moves: s.moves + 1,
   };
+}
+
+/** People took part, but all of them are out. */
+function onlyBotsLeft(s: Pick<LCState, 'bots' | 'eliminated'>): boolean {
+  return s.bots.some((b) => b === null) && s.bots.every((b, i) => b !== null || s.eliminated[i]!);
+}
+
+/** The bots play the rest of the match among themselves. */
+function playOut(s: LCState, now: number): LCState | null {
+  if (s.phase === 'over' || !onlyBotsLeft(s)) return null;
+  const rng = makeRng(s.rng);
+  let cur = s;
+  for (let i = 0; i < 20000 && cur.phase !== 'over'; i++) {
+    const a = cur.phase === 'roundOver' ? null : botMove(cur, cur.turn, cur.bots[cur.turn] ?? 'normal', rng);
+    const next = cur.phase === 'roundOver' ? nextRound(cur) : a && apply(cur, cur.turn, a, now);
+    if (!next) return null;
+    cur = next;
+  }
+  return cur.phase === 'over' ? cur : null;
 }
 
 export function nextRound(s: LCState): LCState | null {
   if (s.phase !== 'roundOver') return null;
   const nextDealer = nextActive(s.dealer, s.eliminated);
-  return dealRound(s.names, s.settings, s.scores, s.eliminated, nextDealer, s.round + 1, s.moves + 1, s.rng);
+  return dealRound(s, nextDealer, s.round + 1, s.moves + 1, s.rng);
 }
 
 export function apply(s: LCState, seat: Seat, a: LCAction, now: number): LCState | null {
@@ -464,6 +519,8 @@ export function apply(s: LCState, seat: Seat, a: LCAction, now: number): LCState
       return callShow(s, seat, now);
     case 'next':
       return nextRound(s);
+    case 'skip':
+      return playOut(s, now);
   }
 }
 
@@ -498,6 +555,9 @@ export function view(s: LCState, seat: Seat | null): LCView {
     last: s.last,
     roundResult: s.roundResult,
     moves: s.moves,
+    redealt: s.redealt,
+    canSkip: s.phase !== 'over' && onlyBotsLeft(s),
+    stats: s.phase === 'over' ? s.stats : null,
   };
 }
 
@@ -518,9 +578,18 @@ export function parseAction(x: unknown): LCAction | null {
       return { t: 'show' };
     case 'next':
       return { t: 'next' };
+    case 'skip':
+      return { t: 'skip' };
     default:
       return null;
   }
+}
+
+function isValidStats(x: unknown, n: number): x is LCStats {
+  if (!isObj(x) || !Array.isArray(x.history) || x.history.length > 1000 || !x.history.every((r) => isIntArray(r, n, 0, 1e6))) return false;
+  if (!isIntArray(x.roundsWon, n, 0, 1e5) || !isIntArray(x.wrongShows, n, 0, 1e5)) return false;
+  const l = x.lightest;
+  return l === null || (isObj(l) && isInt(l.seat, 0, n - 1) && isInt(l.total, 0, 1e4) && isInt(l.round, 1, 1e6));
 }
 
 export function parseView(x: unknown): LCView | null {
@@ -591,6 +660,9 @@ export function parseView(x: unknown): LCView | null {
       return null;
   }
 
+  if (typeof x.redealt !== 'boolean' || typeof x.canSkip !== 'boolean') return null;
+  if (x.stats !== null && !isValidStats(x.stats, n)) return null;
+
   return x as unknown as LCView;
 }
 
@@ -612,24 +684,14 @@ export function summary(v: LCView): ViewSummary {
   const n = v.names.length;
   const scores = v.scores.map((sc, i) => (v.eliminated[i] ? `${sc} (out)` : sc));
 
-  let status: string | undefined;
-  if (v.roundResult && (v.phase === 'roundOver' || v.phase === 'over')) {
-    const rr = v.roundResult;
-    const who = v.names[rr.caller] ?? '?';
-    status = rr.wrongShow
-      ? `Round ${v.round}: ${who} called a wrong show (+${v.settings.penalty})`
-      : `Round ${v.round}: ${who} showed ${rr.handTotals[rr.caller]} and won!`;
-  } else if (v.phase === 'play') {
-    const who = v.names[v.turn] ?? '?';
-    if (v.subPhase === 'pick') {
-      status = `Round ${v.round} · ${who} discarded ${v.currentDiscard.length}×, picking a card`;
-    } else if (v.last?.type === 'turn') {
-      const prev = v.names[v.last.seat] ?? '?';
-      status = `Round ${v.round} · ${prev} took ${v.last.pickedFrom === 'discard' ? 'from discard' : 'from deck'}`;
-    } else {
-      status = `Round ${v.round} · ${who}'s turn`;
-    }
-  }
+  let status: string;
+  const who = v.names[v.turn] ?? 'Player';
+  if (v.roundResult && v.phase !== 'play') {
+    // The table weighs the hands one by one: the title bar must not give the result away.
+    status = `${v.names[v.roundResult.caller] ?? 'Player'} calls Show`;
+  } else if (v.subPhase === 'pick') status = `${who} throws ${v.currentDiscard.map(cardLabel).join(' ')}`;
+  else if (v.last?.type === 'turn') status = `${v.names[v.last.seat]} took ${v.last.pickedCard ? cardLabel(v.last.pickedCard) : 'a card from the deck'}`;
+  else status = v.redealt ? 'Nobody could show for a long time, so the cards were dealt again' : `Round ${v.round}: ${who} begins`;
 
   if (v.phase === 'over') {
     const winners = winnersOf(v);
@@ -641,8 +703,10 @@ export function summary(v: LCView): ViewSummary {
       status,
       outcome: {
         winners,
-        text: `${wNames} ${winners.length > 1 ? 'tie' : 'wins'} with ${wScore} pts`,
+        text: `${wNames} ${winners.length > 1 ? 'tie' : 'wins'} with ${wScore} ${wScore === 1 ? 'point' : 'points'}`,
       },
+      // Let the last hands be weighed before the results open.
+      lingerMs: 1800 + 700 * v.names.length,
     };
   }
 
@@ -654,6 +718,11 @@ export function summary(v: LCView): ViewSummary {
       outcome: null,
       quiet: true,
     };
+  }
+
+  if (v.canSkip) {
+    // Only bots play on. The people who are out may skip to the result: no turn limit, no "Your turn!".
+    return { toAct: [v.turn, ...v.eliminated.flatMap((e, i) => (e ? [i] : []))], turnSeat: v.turn, scores, status, outcome: null, quiet: true };
   }
 
   return {
