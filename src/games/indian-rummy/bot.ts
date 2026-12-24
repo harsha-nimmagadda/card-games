@@ -1,6 +1,7 @@
-import { isJoker, makeCard, rankHigh, rankOf, SUITS, type Card, type Suit } from '../../cards/deck';
+import { rankOf, type Card } from '../../cards/deck';
 import type { BotLevel, Rng, Seat } from '../types';
-import { takenOpen, type IRAction, type IRView } from './engine';
+import { modeConfig, takenOpen, type IRAction, type IRView } from './engine';
+import { CARD_TYPES, cardsMissing, cardType } from './distance';
 import { bestGrouping, cardPoints, isWildJoker, validateDeclaration, visualGrouping } from './melds';
 
 function removeOne(hand: readonly Card[], card: Card): Card[] {
@@ -36,94 +37,6 @@ export function findDeclaration(hand: readonly Card[], wildRank: string, locked:
   return null;
 }
 
-/** Count how many copies of each card are publicly visible (own hand + open pile + wild card). */
-function buildGoneCounts(hand: readonly Card[], publicOpenPile: readonly Card[], wildCard: Card): Map<Card, number> {
-  const gone = new Map<Card, number>();
-  const add = (c: Card) => gone.set(c, (gone.get(c) ?? 0) + 1);
-  for (const c of hand) add(c);
-  for (const c of publicOpenPile) add(c);
-  add(wildCard);
-  return gone;
-}
-
-/** Score live 2-card draws in `deadwood` (sequence connectors & pair sets whose outs are not all dead). */
-function liveDrawValue(deadwood: readonly Card[], gone: Map<Card, number>, totalCopies: number, wildRank: string): { pureDraws: number; bonus: number } {
-  const naturals = deadwood.filter((c) => !isWildJoker(c, wildRank));
-  let pureDraws = 0;
-  let bonus = 0;
-
-  const isLive = (c: Card) => (gone.get(c) ?? 0) < totalCopies;
-
-  // Same-suit sequence draws (gap 1 or 2).
-  const bySuit = new Map<Suit, Card[]>();
-  for (const c of naturals) {
-    const s = c[1] as Suit;
-    const arr = bySuit.get(s);
-    if (arr) arr.push(c);
-    else bySuit.set(s, [c]);
-  }
-  for (const [suit, list] of bySuit) {
-    for (let i = 0; i < list.length; i++) {
-      for (let j = i + 1; j < list.length; j++) {
-        const a = list[i]!;
-        const b = list[j]!;
-        const r1 = rankOf(a);
-        const r2 = rankOf(b);
-        if (r1 === r2) continue;
-
-        const checkGap = (lo: number, hi: number) => {
-          const diff = hi - lo;
-          if (diff === 1) {
-            const outs: Card[] = [];
-            if (lo > 1) outs.push(makeCard(lo - 1, suit));
-            if (hi < 13) outs.push(makeCard(hi + 1, suit));
-            else if (hi === 13) outs.push(makeCard(1, suit)); // Q-K waiting for A
-            if (outs.some(isLive)) {
-              pureDraws++;
-              bonus += 10;
-            }
-          } else if (diff === 2) {
-            const mid = makeCard(lo + 1, suit);
-            if (isLive(mid)) {
-              pureDraws++;
-              bonus += 7;
-            }
-          }
-        };
-
-        checkGap(Math.min(r1, r2), Math.max(r1, r2));
-        if (r1 === 1 || r2 === 1) {
-          const h1 = rankHigh(a);
-          const h2 = rankHigh(b);
-          checkGap(Math.min(h1, h2), Math.max(h1, h2));
-        }
-      }
-    }
-  }
-
-  // Pair set draws (same rank, different suits).
-  const byRank = new Map<string, Suit[]>();
-  for (const c of naturals) {
-    const arr = byRank.get(c[0]!);
-    if (arr) {
-      if (!arr.includes(c[1] as Suit)) arr.push(c[1] as Suit);
-    } else {
-      byRank.set(c[0]!, [c[1] as Suit]);
-    }
-  }
-  for (const [r, suits] of byRank) {
-    if (suits.length >= 2) {
-      const missingSuits = SUITS.filter((s) => !suits.includes(s));
-      const rankNum = rankOf(r + 'S');
-      if (missingSuits.some((s) => isLive(makeCard(rankNum, s)))) {
-        bonus += 5;
-      }
-    }
-  }
-
-  return { pureDraws, bonus };
-}
-
 function nextActiveSeat(v: IRView, from: Seat): Seat {
   const n = v.names.length;
   for (let off = 1; off <= n; off++) {
@@ -145,11 +58,10 @@ function neighbourDanger(discard: Card, picked: Card | null, wildRank: string): 
   return 0;
 }
 
-function shouldTakeOpen(hand: readonly Card[], openCard: Card, wildRank: string, level: BotLevel): boolean {
+function shouldTakeOpen(hand: readonly Card[], openCard: Card, wildRank: string): boolean {
   if (isWildJoker(openCard, wildRank)) return true;
 
   const baseG = bestGrouping(hand, wildRank);
-  const baseVis = visualGrouping(hand, wildRank);
 
   const seen = new Set<Card>();
   for (const d of hand) {
@@ -163,13 +75,92 @@ function shouldTakeOpen(hand: readonly Card[], openCard: Card, wildRank: string,
     if (g.deadwood.length === 0 && validateDeclaration(g.groups, wildRank)) return true;
     if (g.points < baseG.points) return true;
     if (g.points === baseG.points && g.rawPoints < baseG.rawPoints) return true;
-
-    if (level === 'hard') {
-      const vg = visualGrouping(cand, wildRank);
-      if (vg.rawPoints <= baseVis.rawPoints - 4) return true;
-    }
   }
   return false;
+}
+
+// Weights of the hard bot, tuned with seeded matches. A card less to find always comes first (PER_CARD outweighs the rest).
+const PER_CARD = 100;
+const PER_CHANCE = 60;
+const PER_POINT = 1;
+const THROW_JOKER = 60;
+/** Taking the open card shows the others what you collect, so it must clearly help. */
+const TAKE_GAIN = 20;
+/** With three or more players in the deal, a first hand lacking this many cards loses more on average than the drop costs. */
+const DROP_LACKING = 4;
+
+/** Reads a hand for the hard bot: only from its own cards, the open pile and what players took from it. */
+class Reader {
+  private readonly unseen = new Uint8Array(CARD_TYPES);
+  private total = 0;
+
+  constructor(
+    hand: readonly Card[],
+    openPile: readonly Card[],
+    taken: readonly Card[],
+    private readonly wildRank: string,
+    packs: number,
+  ) {
+    this.unseen.fill(packs);
+    for (const c of [...hand, ...openPile, ...taken]) {
+      const k = cardType(c);
+      if (this.unseen[k]! > 0) this.unseen[k]!--;
+    }
+    for (const n of this.unseen) this.total += n;
+  }
+
+  /** Lower is better: a kept hand of 13. */
+  cost(hand: readonly Card[]): number {
+    const { count, helps } = cardsMissing(hand, this.wildRank, true);
+    let live = 0;
+    for (let k = 0; k < CARD_TYPES; k++) if (helps![k]) live += this.unseen[k]!;
+    return count * PER_CARD - (live / Math.max(1, this.total)) * PER_CHANCE + bestGrouping(hand, this.wildRank).points * PER_POINT;
+  }
+}
+
+function shouldDrop(v: IRView, hand: readonly Card[], seat: Seat): boolean {
+  if (v.hasDrawn[seat]) return false; // a later drop costs twice as much
+  if (v.names.filter((_, i) => !v.eliminated[i] && !v.dropped[i]).length <= 2) return false;
+  const { poolLimit, firstDrop } = modeConfig(v.mode);
+  if (poolLimit !== null && v.scores[seat]! + firstDrop >= poolLimit) return false;
+  return cardsMissing(hand, v.wildRank).count >= DROP_LACKING;
+}
+
+function hardMove(v: IRView, hand: readonly Card[], openPile: readonly Card[], lastOpenPick: readonly (Card | null)[], seat: Seat): IRAction {
+  const { wildRank } = v;
+  // Cards others took from the open pile are gone too, until they turn up there again.
+  const taken = lastOpenPick.filter((c, i): c is Card => c !== null && i !== seat && !openPile.includes(c));
+  const packs = v.eliminated.filter((e) => !e).length <= 2 ? 1 : 2;
+  const reader = new Reader(hand, openPile, [...taken, v.wildCard], wildRank, packs);
+  const next = nextActiveSeat(v, seat);
+  const nextPicked = next === seat ? null : lastOpenPick[next]!;
+
+  /** The best card to throw from 14, never `keep`. */
+  const bestThrow = (cards: readonly Card[], keep: Card | null): { card: Card; cost: number } => {
+    const options = [...new Set(cards)]
+      .filter((c) => c !== keep)
+      .map((card) => {
+        const rest = removeOne(cards, card);
+        return { card, rest, count: cardsMissing(rest, wildRank).count };
+      });
+    const low = Math.min(...options.map((o) => o.count));
+    let best = { card: options[0]!.card, cost: Infinity };
+    for (const { card, rest, count } of options) {
+      if (count > low) continue;
+      const cost = reader.cost(rest) + neighbourDanger(card, nextPicked, wildRank) + (isWildJoker(card, wildRank) ? THROW_JOKER : 0);
+      if (cost < best.cost) best = { card, cost };
+    }
+    return best;
+  };
+
+  if (v.drawn) return { t: 'discard', card: bestThrow(hand, takenOpen(v)).card };
+  if (shouldDrop(v, hand, seat)) return { t: 'drop' };
+  if (v.deck === 0 && v.openCount <= 1) return { t: 'drawOpen' };
+  if (v.open !== null && !v.openLocked) {
+    if (isWildJoker(v.open, wildRank)) return { t: 'drawOpen' };
+    if (bestThrow([...hand, v.open], v.open).cost <= reader.cost(hand) - TAKE_GAIN) return { t: 'drawOpen' };
+  }
+  return { t: 'drawDeck' };
 }
 
 export function botMove(
@@ -188,25 +179,17 @@ export function botMove(
   const hand = rawHand;
   const wildRank = v.wildRank;
 
+  if (level === 'hard') {
+    const done = v.drawn ? findDeclaration(hand, wildRank, takenOpen(v)) : null;
+    return done ? { t: 'declare', discard: done.discard, groups: done.groups } : hardMove(v, hand, publicOpenPile, lastOpenPick, seat);
+  }
+
   // Before drawing.
   if (!v.drawn) {
-    if (level === 'hard' && !v.hasDrawn[seat]) {
-      const jokers = hand.filter((c) => isWildJoker(c, wildRank)).length;
-      const g = bestGrouping(hand, wildRank);
-      const hasPure = g.groups.length > 0;
-      if (jokers === 0 && !hasPure) {
-        const totalCopies = v.eliminated.filter((e) => !e).length <= 2 ? 1 : 2;
-        const gone = buildGoneCounts(hand, publicOpenPile, v.wildCard);
-        const { pureDraws } = liveDrawValue(hand, gone, totalCopies, wildRank);
-        if (g.rawPoints >= 66 && pureDraws <= 1) {
-          return { t: 'drop' };
-        }
-      }
-    }
-
     const canDrawDeck = v.deck > 0 || v.openCount > 1;
     const canTakeOpen = v.open !== null && !v.openLocked;
-    if (level !== 'easy' && canTakeOpen && shouldTakeOpen(hand, v.open!, wildRank, level)) {
+    // Now and then it leaves the pile alone, so bots can never pass the same cards back and forth for ever.
+    if (level !== 'easy' && canTakeOpen && rng.next() >= 0.02 && shouldTakeOpen(hand, v.open!, wildRank)) {
       return { t: 'drawOpen' };
     }
     return canDrawDeck ? { t: 'drawDeck' } : { t: 'drawOpen' };
@@ -233,11 +216,6 @@ export function botMove(
     return { t: 'discard', card: pickFrom[rng.int(pickFrom.length)]! };
   }
 
-  const totalCopies = v.eliminated.filter((e) => !e).length <= 2 ? 1 : 2;
-  const gone = level === 'hard' ? buildGoneCounts(hand, publicOpenPile, v.wildCard) : null;
-  const nextSeat = level === 'hard' ? nextActiveSeat(v, seat) : seat;
-  const nextPicked = level === 'hard' && nextSeat !== seat ? (lastOpenPick[nextSeat] ?? null) : null;
-
   let bestDiscard = pool[0]!;
   let bestScore = Infinity;
   const seen = new Set<Card>();
@@ -250,14 +228,7 @@ export function botMove(
     const vg = visualGrouping(rem, wildRank);
     const dPts = cardPoints(d, wildRank);
 
-    let score = g.points * 1000 + g.rawPoints * 20 + vg.rawPoints * 6 - dPts * 0.6 + rng.next() * 0.05;
-
-    if (level === 'hard' && gone) {
-      const { bonus } = liveDrawValue(vg.deadwood, gone, totalCopies, wildRank);
-      score -= bonus;
-      score += neighbourDanger(d, nextPicked, wildRank);
-      if (isJoker(d)) score += 1000;
-    }
+    const score = g.points * 1000 + g.rawPoints * 20 + vg.rawPoints * 6 - dPts * 0.6 + rng.next() * 0.05;
 
     if (score < bestScore) {
       bestScore = score;
