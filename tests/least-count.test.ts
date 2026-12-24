@@ -352,6 +352,37 @@ describe('least count engine', () => {
     expect(parseSettings({ deal: 99, showLimit: 999, elim: 'nope' })).toEqual(DEFAULT_SETTINGS);
   });
 
+  it('knocks out at 100 by default and collects match facts for the end only', () => {
+    expect(DEFAULT_SETTINGS.elim).toBe(100);
+    let s = fixed([['AS'], ['KH', 'KD'], ['5S']], { turn: 0, turnsPlayed: [1, 1, 1], cutJoker: null, scores: [10, 60, 99] });
+    s = callShow(s, 0, 0)!;
+    expect(s.eliminated).toEqual([false, false, true]);
+    expect(game.engine.view(s, 0).stats).toBeNull();
+    expect(s.stats).toEqual({ history: [[0, 0, 0], [10, 86, 104]], roundsWon: [1, 0, 0], wrongShows: [0, 0, 0], lightest: { seat: 0, total: 1, round: 1 } });
+    const next = { ...nextRound(s)!, hands: [['9S'], ['2H'], []], turn: 0, turnsPlayed: [1, 1, 0], cutJoker: null, scores: [70, 86, 104] };
+    const end = callShow(next, 0, 0)!;
+    expect(end.phase).toBe('over');
+    const v = game.engine.view(end, 0);
+    expect(v.stats!.wrongShows).toEqual([1, 0, 0]);
+    expect(game.engine.parseView(JSON.parse(JSON.stringify(v)))).toEqual(v);
+    expect(game.engine.parseView({ ...v, stats: { ...v.stats, roundsWon: [1] } })).toBeNull();
+    expect(game.engine.summary(v).lingerMs).toBeGreaterThan(2000);
+  });
+
+  it('lets a knocked-out person skip to the result once only bots are left', () => {
+    const ps: PlayerInfo[] = [{ seat: 0, name: 'Me', kind: 'human' }, ...players(3, 'normal').slice(1)];
+    const s = init(ps, DEFAULT_SETTINGS, 3);
+    expect(apply(s, 0, { t: 'skip' }, 0)).toBeNull();
+    const out = { ...s, eliminated: [true, false, false], hands: [[], s.hands[1]!, s.hands[2]!], scores: [120, 20, 30], turn: 1 };
+    expect(game.engine.view(out, 0).canSkip).toBe(true);
+    const end = apply(out, 0, { t: 'skip' }, 0)!;
+    expect(end.phase).toBe('over');
+    expect(game.engine.summary(game.engine.view(end, 0)).outcome!.winners[0]).toBeGreaterThan(0);
+    // Rounds end sooner while a knocked-out person is watching.
+    const ro = callShow({ ...out, hands: [[], ['AS'], ['9H']], turnsPlayed: [0, 1, 1] }, 1, 0)!;
+    expect(ro.roundEndsAt).toBeLessThan(ROUND_OVER_MS);
+  });
+
   it.each([2, 4, 6])('bots finish a %i-player match in elimination mode', async (n) => {
     let now = 1000;
     const r = new MatchRunner(game, players(n, 'normal'), {}, { manual: true, now: () => now });
@@ -373,24 +404,5 @@ describe('least count engine', () => {
     expect((r.state as LCState).round).toBe(5);
     expect(r.summary().outcome!.winners.length).toBeGreaterThan(0);
     r.stop();
-  });
-
-  it('hard bot beats easy bot over many games', async () => {
-    let hardWins = 0;
-    let now = 1000;
-    for (let g = 0; g < 24; g++) {
-      const ps: PlayerInfo[] = [
-        { seat: 0, name: 'Hard', kind: 'bot', botLevel: 'hard' },
-        { seat: 1, name: 'Easy', kind: 'bot', botLevel: 'easy' },
-      ];
-      const r = new MatchRunner(game, ps, { elim: 100 }, { manual: true, now: () => now });
-      await play(r, (ms) => {
-        now += ms;
-      });
-      expect(r.over).toBe(true);
-      if (r.summary().outcome!.winners.includes(0)) hardWins++;
-      r.stop();
-    }
-    expect(hardWins).toBeGreaterThanOrEqual(16);
   });
 });

@@ -108,12 +108,14 @@ start and results screens), ready to split out later. Claude only, one game at a
 - **Texas Hold'em "Neon River": done.** Notes under "Texas Hold'em" below.
 - **Indian Rummy "Sleeper Class Rummy": done** (24 Dec 2026). Notes under "Indian Rummy" below.
 - **Teen Patti "Diya Night": done** (24 Dec 2026). Notes under "Teen Patti" below.
-- **Next: Blackjack**, then Least Count, Hearts, Spades, Bluff, Crazy Eights, Go Fish, Solitaire.
+- **Blackjack "Salon 21": done** (24 Dec 2026). Notes under "Blackjack" below.
+- **Least Count "Light Hand": done** (24 Dec 2026). Notes under "Least Count" below.
+- **Next: Hearts**, then Spades, Bluff, Crazy Eights, Go Fish, Solitaire.
 
 Approved rule decisions, to be done in each game's own pass:
 - Teen Patti: a seen player may not demand a Show against a blind player (done).
 - Indian Rummy: drop only before drawing; no discarding the card just taken from the open pile; a discarded joker cannot be picked up (done).
-- Least Count: default knock-out at 100 points, 200 stays in the settings.
+- Least Count: default knock-out at 100 points, 200 stays in the settings (done).
 - Online: 60 s turn limit, on by default, host can switch it off (done).
 
 ### Shared pieces (use these when polishing a game)
@@ -157,6 +159,30 @@ Approved rule decisions, to be done in each game's own pass:
 - `see` is sent first and the cards are peeled after that, so nothing hidden reaches the screen early. Dragging up controls the peel.
 - Bots: Hard guesses hand ranges from public actions (`HARD`, tuned by search): 84% against Normal (was 33%), 80% against Easy. Easy and
   Normal watch how much of their stack a hand takes (`NORMAL`); before, someone was out on hand 1 in 22% of six-seat matches.
+
+### Blackjack
+
+- Files as in Hold'em: `layout.ts` (tested at nine sizes, 1 to 6 players, four split hands), `art.ts`, `ui.ts`, `hero.ts`, `results.ts`, ...
+  On a phone on its side the others sit beside the dealer.
+- "Until broke" is now "Rising stakes" (setting value still `broke`): the minimum doubles every 8 rounds (`RISE_EVERY`); alone, five times
+  the starting chips breaks the bank (`BANK_GOAL`). Every match with several players also ends once only one can still bet. With no person
+  left in, the rest is played at five times the speed.
+- `BJView.stats` (chip history, winning runs, blackjacks, best round) is sent only when the match is over.
+- `resultAt` in `ui.ts` holds back results, payouts and the Next button until the hole card has turned. Cards still waiting in the shoe are
+  not drawn. The chip tray grows with the minimum bet.
+- Bots: a match goes to the biggest stack, so the levels differ mostly in betting. Hard sizes bets against the leader and then protects the
+  lead: 83% against Normal (was 50%), 85% against Easy; Normal beats Easy 60%. With rising stakes Hard only bets by the card count (62%).
+
+### Least Count
+
+- Light theme (mint shop): `theme.css` overrides the shell's dark hard-coded colours; copy from here for other light games.
+- Tapping a card raises every card of its rank; tap again to keep one. Counter places: cut joker, deck, cards from the player before, thrown.
+- Cards taken from the counter stay face up above that player's plate (`knownInHand`, public information the bots use too).
+- After a Show the table becomes a weigh-in board, heaviest first, verdict last. The title bar must not name the result before that.
+- `ROUND_OVER_MS` 9 s (4.5 s when only bots are left). `skip` lets a knocked-out person jump to the result once no people are left in.
+- `stats` (points history, rounds won, wrong Shows, lightest Show) is only in the view when the match is over.
+- Hard bot: values a hand by how many throws it still needs, and samples rivals' hands before calling Show. About 74% against Normal
+  (was 48%), 98% against Easy, about 50% at a table with three Normals. Normal beats Easy 86%. Tests: `tests/least-count-bots.test.ts`.
 
 ### Indian Rummy
 

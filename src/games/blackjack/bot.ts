@@ -1,8 +1,8 @@
 /**
  * Blackjack bots. Only use public information (view + public discard history of the current shoe):
- *  - easy:   hits below 15, random bets, occasional insurance.
- *  - normal: simplified basic strategy, flat bets, declines insurance.
- *  - hard:   full basic strategy (for 1/6 decks and S17/H17) + Hi-Lo true-count bet spread & insurance.
+ *  - easy:   hits below 14, bets on a hunch, occasional insurance.
+ *  - normal: simplified basic strategy, steady bets, declines insurance.
+ *  - hard:   full basic strategy (for 1/6 decks and S17/H17), card count, and bets sized against the leader.
  */
 import type { Card } from '../../cards/deck';
 import type { BotLevel, Rng, Seat } from '../types';
@@ -151,6 +151,41 @@ function hardPlay(
   return pickLegal(['hit'], allowed);
 }
 
+/** What a seat is worth right now: chips in hand plus the bet already on the table. */
+const worth = (v: BJView, i: Seat): number => v.seats[i]!.chips + v.seats[i]!.bet;
+
+/**
+ * The match goes to the biggest stack, so the size of the bet matters more than card play:
+ *  - easy:   a hunch, one to three minimum bets.
+ *  - normal: a steady double minimum, whatever the others have.
+ *  - hard:   sits on a safe lead with small bets; without one it bets enough for a single win to build it.
+ */
+function chooseBet(s: BJState, v: BJView, seat: Seat, level: BotLevel, rng: Rng): number {
+  const { minBet: min, maxBet: max } = v;
+  const chips = v.seats[seat]!.chips;
+  const fit = (n: number): number => clampBet(Math.ceil(n / 5) * 5, min, max, chips);
+  if (level === 'easy') return fit(min * (1 + rng.int(3)));
+
+  const rivals = v.seats.map((_, i) => i).filter((i) => i !== seat && !v.seats[i]!.out);
+  const behind = rivals.length ? Math.max(...rivals.map((i) => worth(v, i))) - chips : 0;
+  if (level === 'normal') return fit(min * 2);
+
+  const tc = publicTrueCount(s, v);
+  const count = min * (tc >= 3 ? 4 : tc >= 2 ? 3 : tc >= 1 ? 2 : 1);
+  // Rising stakes are about lasting: small bets, and no chasing.
+  if (rivals.length === 0 || v.maxRounds === 'broke') return fit(count);
+  const left = v.maxRounds - v.round + 1;
+  const open = rivals.some((i) => v.seats[i]!.bet === 0);
+  const topBet = Math.max(...rivals.map((i) => v.seats[i]!.bet));
+  // The lead worth having: more than steady play can win back in the rounds that remain.
+  const goal = min * (2 + 2 * Math.sqrt(left));
+  if (behind <= -goal) return fit(min);
+  // Ahead at the very end: bet about what the nearest rival bets, so both win or lose together.
+  if (left <= 1 && behind < 0) return fit(Math.min(chips, open ? -behind - 5 : Math.max(min, topBet + behind + 5)));
+  const cap = left <= 1 ? chips : chips * 0.4;
+  return fit(Math.min(Math.max(count, behind + goal), cap));
+}
+
 export function botMove(s: BJState, seat: Seat, level: BotLevel, rng: Rng): BJAction | null {
   const v = view(s, seat);
   const me = v.seats[seat];
@@ -162,21 +197,7 @@ export function botMove(s: BJState, seat: Seat, level: BotLevel, rng: Rng): BJAc
   }
 
   if (v.phase === 'bet') {
-    const min = v.minBet;
-    const max = v.maxBet;
-    if (level === 'easy') {
-      const mults = [1, 2, 3, 5];
-      const mult = mults[rng.int(mults.length)]!;
-      return { t: 'bet', amount: clampBet(min * mult, min, max, me.chips) };
-    }
-    if (level === 'normal') {
-      return { t: 'bet', amount: clampBet(min, min, max, me.chips) };
-    }
-    const tc = publicTrueCount(s, v);
-    const mult = tc >= 3 ? 6 : tc >= 2 ? 4 : tc >= 1 ? 2 : 1;
-    const cap = Math.max(min, Math.floor(me.chips / 4));
-    const amt = mult === 1 ? min : Math.min(min * mult, cap);
-    return { t: 'bet', amount: clampBet(amt, min, max, me.chips) };
+    return { t: 'bet', amount: chooseBet(s, v, seat, level, rng) };
   }
 
   if (v.phase === 'insurance') {
@@ -198,7 +219,8 @@ export function botMove(s: BJState, seat: Seat, level: BotLevel, rng: Rng): BJAc
 
     if (level === 'easy') {
       const { total } = handTotal(hand.cards);
-      return { t: total < 15 && v.allowed.includes('hit') ? 'hit' : pickLegal(['stand'], v.allowed) };
+      // Plays only its own cards, never the dealer's, and is afraid of going over.
+      return { t: total < 14 && v.allowed.includes('hit') ? 'hit' : pickLegal(['stand'], v.allowed) };
     }
 
     const up = dealerUpValue(upCard);

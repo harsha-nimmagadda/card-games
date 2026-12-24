@@ -1,3 +1,8 @@
+import '@fontsource/lilita-one/latin-400.css';
+import '@fontsource/nunito/latin-600.css';
+import '@fontsource/nunito/latin-700.css';
+import '@fontsource/nunito/latin-800.css';
+import './theme.css';
 import { h } from '../../ui/dom';
 import { segmented, toggle } from '../../ui/widgets';
 import { lazyUI } from '../lazyUI';
@@ -11,28 +16,33 @@ import {
   type LCState,
   type LCView,
 } from './engine';
+import { renderHero } from './hero';
+import { renderResults } from './results';
 
-/** Home-card icon: Ace of Hearts & a Joker star card with gold accent. viewBox 0 0 100 100. */
+/** Home-card icon: a red hanging scale with its needle in the green. viewBox 0 0 100 100. */
 const icon = `
-  <rect x="16" y="22" width="40" height="56" rx="5" fill="#fdfcf7" stroke="#222" stroke-width="1.8" transform="rotate(-12 36 50)"/>
-  <text x="25" y="42" font-family="Georgia,serif" font-weight="700" font-size="16" fill="#c8102e" transform="rotate(-12 36 50)">A</text>
-  <path d="M36 52 c-4 -6 -11 -2 -11 4 c0 6 11 12 11 12 s11 -6 11 -12 c0 -6 -7 -10 -11 -4z" fill="#c8102e" transform="rotate(-12 36 50)"/>
-  <rect x="42" y="18" width="40" height="56" rx="5" fill="#fdfcf7" stroke="#222" stroke-width="1.8" transform="rotate(10 62 46)"/>
-  <polygon points="62,31 65.2,40 74.5,40 67,45.5 69.8,54.5 62,49 54.2,54.5 57,45.5 49.5,40 58.8,40" fill="#e8b64c" stroke="#78350f" stroke-width="1.4" transform="rotate(10 62 46)"/>
-  <circle cx="72" cy="76" r="14" fill="#081e14" stroke="#e8b64c" stroke-width="2"/>
-  <text x="72" y="80" text-anchor="middle" font-family="system-ui,sans-serif" font-weight="800" font-size="11" fill="#e8b64c">LOW</text>`;
+  <rect x="4" y="4" width="92" height="92" rx="16" fill="#cfe9dc"/>
+  <path d="M4 20V20A16 16 0 0 1 20 4H80A16 16 0 0 1 96 20V22H4Z" fill="#c22f35"/>
+  <path d="M22.400 4.200V22H40.800V4ZM59.200 4V22H77.600V4.200Z" fill="#fffdf6"/>
+  <path d="M41 70L20 82M59 70L80 82" stroke="#23404a" stroke-width="3"/>
+  <path d="M12 80H88Q85 92 72 92H28Q15 92 12 80Z" fill="#dbe3df" stroke="#23404a" stroke-width="3"/>
+  <circle cx="50" cy="49" r="29" fill="#c22f35" stroke="#23404a" stroke-width="3"/><circle cx="50" cy="49" r="23.500" fill="#fffdf6"/>
+  <path d="M36.600 62.400A19 19 0 0 1 32.500 41.700" fill="none" stroke="#2f9e63" stroke-width="6"/>
+  <path d="M45.500 30.600A19 19 0 0 1 63.400 62.400" fill="none" stroke="#23404a" stroke-width="6" stroke-dasharray="2 7"/>
+  <path d="M28 46L52 45.500L52 53Z" fill="#e4573d" stroke="#23404a" stroke-width="1.800" stroke-linejoin="round"/><circle cx="52" cy="49.300" r="5" fill="#23404a"/>`;
 
 const game: GameDef<LCState, LCAction, LCView, LCSettings> = {
   id: 'least-count',
   name: 'Least Count',
-  blurb: 'Drop high cards and sets, watch the joker, and call Show with the lowest total.',
+  blurb: 'Throw the heavy cards, keep your hand light, and call Show when nobody is lighter.',
   rules: [
-    'Each player is dealt 5 or 7 cards (1 deck for 2–4 players, 2 decks for 5–6).',
-    'Card values: Ace = 1, 2–10 = face value, J/Q/K = 11/12/13 (or all 10), and all jokers = 0.',
-    'On your turn, discard one card or a set of the same rank, then pick one card from the deck or the previous player’s discard.',
-    'From your second turn of the round, you may call Show instead of discarding if your total is within the show limit.',
-    'If your total is strictly lowest, everyone else scores their hand. Ties or beaten calls score the wrong-show penalty!',
-    'Reach the elimination score and you are out (last standing wins), or play a fixed number of rounds for the lowest score.',
+    'Everyone gets 5 or 7 cards (one deck for 2 to 4 players, two decks for 5 or 6). Keep your hand as light as you can.',
+    'An ace weighs 1, number cards weigh their number, and J, Q, K weigh 11, 12, 13 (or 10 each). Jokers weigh 0, and so does every card of the rank turned up as the cut joker.',
+    'On your turn, throw one card or several cards of the same rank. Then take one card: from the deck, or one of those the player before you threw.',
+    'Cards taken from the counter are seen by everybody, so they stay face up in small above that player’s name.',
+    'From your second turn of the round you may call Show instead of throwing, if your hand is within the Show limit.',
+    'If the caller is lighter than everyone else, all the others add the weight of their hands as points. If anyone is as light or lighter, the caller takes the penalty instead.',
+    'Reach 100 points (or 200) and you are out; the last player left wins. Or play a fixed number of rounds: fewest points wins.',
   ],
   minPlayers: 2,
   maxPlayers: 6,
@@ -43,7 +53,7 @@ const game: GameDef<LCState, LCAction, LCView, LCSettings> = {
     defaults: DEFAULT_SETTINGS,
     parse: parseSettings,
     summary: (s) => {
-      const mode = s.elim === 'off' ? `${s.rounds} rounds` : `Elim ${s.elim}`;
+      const mode = s.elim === 'off' ? `${s.rounds} rounds` : `Out at ${s.elim}`;
       const jokers = [s.cutJoker ? 'Cut joker' : null, s.printedJokers ? 'Printed jokers' : null].filter(Boolean).join(' + ') || 'No jokers';
       return `${s.deal} cards · Show ≤${s.showLimit} · ${mode} · ${jokers}`;
     },
@@ -98,7 +108,7 @@ const game: GameDef<LCState, LCAction, LCView, LCSettings> = {
           { disabled },
         ),
         segmented<100 | 200 | 'off'>(
-          'Elimination score',
+          'Out at',
           [
             { value: 100, text: '100' },
             { value: 200, text: '200' },
@@ -129,16 +139,16 @@ const game: GameDef<LCState, LCAction, LCView, LCSettings> = {
             'Printed jokers',
             () => get().printedJokers,
             (printedJokers) => set({ ...get(), printedJokers }),
-            { disabled, hint: '2 per deck, worth 0' },
+            { disabled, hint: '2 per deck, they weigh 0' },
           ),
           toggle(
-            'Cut joker rank',
+            'Cut joker',
             () => get().cutJoker,
             (cutJoker) => set({ ...get(), cutJoker }),
-            { disabled, hint: 'Face-up card rank counts as 0 each round' },
+            { disabled, hint: 'The rank turned up each round weighs 0' },
           ),
           toggle(
-            'Others add their totals on a wrong show',
+            'On a wrong Show, others add their weight too',
             () => get().wrongShowOthersScore,
             (wrongShowOthersScore) => set({ ...get(), wrongShowOthersScore }),
             { disabled, hint: 'Off: only the caller takes the penalty' },
@@ -148,6 +158,8 @@ const game: GameDef<LCState, LCAction, LCView, LCSettings> = {
     },
   },
   engine,
+  renderHero,
+  renderResults,
   createUI: lazyUI(() => import('./ui').then((m) => m.createUI)),
 };
 
