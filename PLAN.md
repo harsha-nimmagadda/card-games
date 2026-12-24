@@ -128,6 +128,8 @@ Approved rule decisions, to be done in each game's own pass:
 
 - `ViewSummary.quiet` (housekeeping such as "Next hand": no "Your turn!"), `turnSeat` (whose turn it really is when others may also act:
   Bluff calls, Crazy Eights catches), `lingerMs` (pass & play: keep the mover's view up before the hand-off screen).
+- Keyboard: online, Enter opens the chat only when nothing else uses it (`src/shell/chatKey.ts`). A game's key listener must call
+  `preventDefault` on every key it uses, also when the move has to wait a moment.
 - `Outcome.title` replaces the shell's result title. Without it, nobody winning means "It's a draw", or "Game over" when solo.
 - `GameDef.renderHero()` and `renderResults(ctx)`: own title art and results panel. `html[data-game="<id>"]` is set on the game page,
   lobby and match; import a `theme.css` from the game's `index.ts` with every rule scoped under it.
@@ -230,7 +232,7 @@ Approved rule decisions, to be done in each game's own pass:
   device: the hand is turned over and there is a button per person (`UICtx.actAs`).
 - `stats` (cards made to draw, longest streak, catches) only in the view when the match is over. `endReason` says who won and why.
 - `layout.ts` is pure and tested; taps are checked against the current hand, not the last drawn frame. In the match Enter plays the chosen
-  card and is kept from opening the chat (key listener in the capture phase).
+  card.
 - Hard plays out deals that fit the public facts, 4-10 ms a move. Against Normals it wins 67 / 48 / 37 / 26% with 2 / 3 / 4 / 6 players
   (even: 50 / 33 / 25 / 17%), 87% in a two-player match to 500. Normal against Easy: 68 / 47 / 40 / 26%. Tests: `tests/crazy-eights-bots.test.ts`.
 

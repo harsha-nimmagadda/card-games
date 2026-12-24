@@ -462,7 +462,8 @@ export function createUI(ctx: UICtx<BluffAction, BluffSettings>): GameUI<BluffVi
       if (tag === 'BUTTON') return;
       if (asking(v)) accept();
       else if (mayPlay()) play();
-      else accept();
+      else if (canAct && mayCall(v, seatOfMine())) accept();
+      else return;
     } else if (asking(v) || !canAct) return;
     else if (k === 'B') call();
     else if (k === 'P') pass();

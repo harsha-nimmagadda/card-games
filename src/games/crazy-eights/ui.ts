@@ -566,10 +566,8 @@ export function createUI(ctx: UICtx<CEAction, CESettings>): GameUI<CEView> {
       setHot(can[at < 0 ? (step > 0 ? 0 : can.length - 1) : (at + step + can.length) % can.length]!);
     } else return;
     e.preventDefault();
-    // Online, Enter also opens the chat; not when it has just played a card.
-    e.stopImmediatePropagation();
   };
-  window.addEventListener('keydown', onKey, true);
+  window.addEventListener('keydown', onKey);
 
   // ------------------------------------------------------------------ what changed since the last view
 
@@ -729,7 +727,7 @@ export function createUI(ctx: UICtx<CEAction, CESettings>): GameUI<CEView> {
     },
     destroy() {
       for (const t of timers) clearTimeout(t);
-      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('keydown', onKey);
       table.destroy();
     },
   };

@@ -6,6 +6,7 @@
 import type { GameDef, GameUI, Outcome, PlayerInfo, Seat, ViewSummary } from '../games/types';
 import { seatColor } from '../cards/colors';
 import type { ChatPanel } from '../ui/chat';
+import { opensChat } from './chatKey';
 import { openModal, type ModalHandle } from '../ui/dialog';
 import { h } from '../ui/dom';
 import { sfx } from './sfx';
@@ -75,8 +76,16 @@ export class MatchScreen {
     if (!document.hidden) this.clearTitleAlert();
   };
   private destroyed = false;
+  /**
+   * The game's code loads after this screen, so its key listener is added later than ours and would run second.
+   * Adding ours again at the start of every key press keeps it last: by then the game has marked the keys it used.
+   */
+  private keyLast = () => {
+    window.removeEventListener('keydown', this.keyHandler);
+    window.addEventListener('keydown', this.keyHandler);
+  };
   private keyHandler = (e: KeyboardEvent) => {
-    if (e.key === 'Enter' && this.opts.chat && document.activeElement?.tagName !== 'INPUT' && document.activeElement?.tagName !== 'TEXTAREA') {
+    if (this.opts.chat && opensChat(e, document.activeElement?.tagName, !!document.querySelector('.modal'))) {
       e.preventDefault();
       this.opts.chat.focus();
     }
@@ -129,7 +138,7 @@ export class MatchScreen {
       sound: (n) => sfx.play(n),
     });
     opts.source.onChange = () => this.refresh();
-    window.addEventListener('keydown', this.keyHandler);
+    window.addEventListener('keydown', this.keyLast, true);
     document.addEventListener('visibilitychange', this.onVisibility);
     sfx.play('start');
     this.refresh();
@@ -450,6 +459,7 @@ export class MatchScreen {
     if (this.resultsTimer) clearTimeout(this.resultsTimer);
     this.results?.close();
     this.opts.source.onChange = null;
+    window.removeEventListener('keydown', this.keyLast, true);
     window.removeEventListener('keydown', this.keyHandler);
     document.removeEventListener('visibilitychange', this.onVisibility);
     this.endLinger();

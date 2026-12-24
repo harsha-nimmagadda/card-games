@@ -508,8 +508,8 @@ export function createUI(ctx: UICtx<BJAction, BJSettings>): GameUI<BJView> {
         refresh();
       } else return;
     } else if (settled(v)) {
-      if (!go || performance.now() < resultAt) return;
-      ctx.act({ t: 'next' });
+      if (!go) return;
+      if (performance.now() >= resultAt) ctx.act({ t: 'next' });
     } else {
       const a = ({ h: 'hit', s: 'stand', d: 'double', p: 'split', r: 'surrender' } as Record<string, PlayActionName>)[k];
       if (!a) return;
