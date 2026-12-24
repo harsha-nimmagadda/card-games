@@ -138,7 +138,7 @@ const RANK_WORD: Record<string, string> = {
 export function rankWord(rank: string, count = 1): string {
   const w = RANK_WORD[rank] ?? cardLabel(rank + 'S').slice(0, -1);
   if (count === 1) return w;
-  return rank === '6' ? '6es' : `${w}s`;
+  return `${w}s`;
 }
 
 export function ordinal(place: number): string {
@@ -558,7 +558,8 @@ export function summary(v: BluffView): ViewSummary {
     status = `${who(v.turn)} starts a new round`;
   }
 
-  if (!v.over) return { toAct, scores, status, outcome: null };
+  // Everyone may call while the window is open, but only one seat has the turn.
+  if (!v.over) return { toAct, scores, status, outcome: null, turnSeat: v.turn, lingerMs: v.reveal ? 2600 : undefined };
   const winners = v.finished.length > 0 ? [v.finished[0]!] : [];
   const orderText = v.finished.map((s, idx) => `${ordinal(idx + 1)}: ${who(s)}`).join(' · ');
   return {

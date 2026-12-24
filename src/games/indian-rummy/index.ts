@@ -1,5 +1,6 @@
 import { h } from '../../ui/dom';
 import { segmented } from '../../ui/widgets';
+import { lazyUI } from '../lazyUI';
 import type { GameDef } from '../types';
 import {
   DEFAULT_SETTINGS,
@@ -13,7 +14,6 @@ import {
   type IRView,
   type TurnTimer,
 } from './engine';
-import { createUI } from './ui';
 
 /** Home-card icon: fanned cards with a red suit and gold wild-joker star. viewBox 0 0 100 100. */
 const icon = `
@@ -77,7 +77,7 @@ const game: GameDef<IRState, IRAction, IRView, IRSettings> = {
     },
   },
   engine,
-  createUI,
+  createUI: lazyUI(() => import('./ui').then((m) => m.createUI)),
 };
 
 export default game;

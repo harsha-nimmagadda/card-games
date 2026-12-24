@@ -205,7 +205,7 @@ export function summary(v: GFView): ViewSummary {
     status = e.got > 0 ? `${from} gave ${who} ${e.got}× ${r}` : e.lucky ? `${who} fished the ${r} they wanted!` : `${from}: "Go fish!" (${who} asked for ${r}s)`;
     if (e.books.length) status += ` · book of ${e.books.map((b) => cardLabel(b + 'S').slice(0, -1)).join(', ')}`;
   }
-  if (!v.over) return { toAct: [v.turn], scores, status, outcome: null };
+  if (!v.over) return { toAct: [v.turn], scores, status, outcome: null, lingerMs: e ? 2000 : undefined }; // see what you fished
   const best = Math.max(...scores);
   const winners = scores.map((x, i) => (x === best ? i : -1)).filter((i) => i >= 0);
   return { toAct: [], scores, status, outcome: { winners, text: `${winners.map((w) => v.names[w]).join(' & ')} ${winners.length > 1 ? 'tie' : 'wins'} with ${best} books` } };

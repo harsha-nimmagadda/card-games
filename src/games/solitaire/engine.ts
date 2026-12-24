@@ -817,6 +817,7 @@ export function summary(v: SolitaireView): ViewSummary {
     status,
     outcome: {
       winners: v.won ? [0] : [],
+      title: v.won ? 'Solved!' : 'Deal given up',
       text: `${v.won ? 'Solved' : 'Gave up'} · Score ${scoreStr} · ${v.moves} ${v.moves === 1 ? 'move' : 'moves'} · ${timeStr}`,
     },
   };

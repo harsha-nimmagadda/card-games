@@ -652,6 +652,7 @@ export function summary(v: LCView): ViewSummary {
       scores,
       status,
       outcome: null,
+      quiet: true,
     };
   }
 
@@ -660,6 +661,7 @@ export function summary(v: LCView): ViewSummary {
     scores,
     status,
     outcome: null,
+    lingerMs: 1100, // see the card you picked up
   };
 }
 

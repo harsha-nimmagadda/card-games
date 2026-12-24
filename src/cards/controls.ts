@@ -8,7 +8,7 @@
  *   t.bar.set([]);  // hides the bar contents (keeps its height stable)
  */
 import { TableCanvas, type DrawFn } from './canvas';
-import { drawFelt } from './render';
+import { clearCardCache, drawFelt, setSkin, type TableSkin } from './render';
 
 export interface BarButton {
   label: string;
@@ -95,6 +95,7 @@ export class ActionBar {
       this.sliderRow.append(inp, out);
     }
     this.el.classList.toggle('has-slider', !!slider);
+    this.el.classList.toggle('many', buttons.length > 5 || (!!slider && buttons.length > 4));
   }
 
   get sliderValue(): number | null {
@@ -106,17 +107,35 @@ export class CardTable {
   readonly wrap: HTMLDivElement;
   readonly pc: TableCanvas;
   readonly bar: ActionBar;
+  private gone = false;
 
-  constructor(mount: HTMLElement, draw: DrawFn, o: { drawStatic?: (g: CanvasRenderingContext2D, w: number, h: number) => void } = {}) {
+  constructor(mount: HTMLElement, draw: DrawFn, o: { drawStatic?: (g: CanvasRenderingContext2D, w: number, h: number) => void; skin?: TableSkin } = {}) {
     ensureStyle();
+    setSkin(o.skin ?? null);
     this.wrap = document.createElement('div');
     this.wrap.className = 'card-wrap';
     mount.append(this.wrap);
     this.pc = new TableCanvas(this.wrap, draw, o.drawStatic ?? drawFelt);
     this.bar = new ActionBar(this.wrap);
+    if (o.skin) void this.loadFonts(o.skin);
+  }
+
+  /** Canvas text does not wait for web fonts: load them, then repaint everything that was drawn with a fallback. */
+  private async loadFonts(s: TableSkin): Promise<void> {
+    const fams = [s.rankFont, s.font].filter((f): f is string => !!f);
+    try {
+      await Promise.all(fams.flatMap((f) => [document.fonts.load(`700 20px ${f}`), document.fonts.load(`500 14px ${f}`)]));
+    } catch {
+      return; // the fallback font stays
+    }
+    if (this.gone) return;
+    clearCardCache();
+    this.pc.invalidateStatic();
   }
 
   destroy(): void {
+    this.gone = true;
+    setSkin(null);
     this.pc.destroy();
     this.wrap.remove();
   }
@@ -138,6 +157,22 @@ function ensureStyle(): void {
 .card-bar.has-slider .card-bar-slider { display: flex; }
 .card-bar-slider input[type=range] { flex: 1; max-width: 320px; accent-color: #e8b64c; }
 .card-bar-value { min-width: 110px; font-weight: 700; color: #e8b64c; }
+.card-bar-slider input[type=range] { accent-color: var(--accent); }
+.card-bar-value { color: var(--accent); }
+/* Phone on its side: the bar moves beside the table, so the table keeps the full height. */
+@media (orientation: landscape) and (max-height: 520px) {
+  .card-wrap { flex-direction: row; }
+  .card-bar { width: 148px; justify-content: center; overflow-y: auto; padding: 6px calc(8px + env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) 8px;
+    background: linear-gradient(90deg, rgba(4,24,15,0), rgba(4,24,15,.6) 30%); }
+  .card-bar-row { flex-direction: column; flex-wrap: nowrap; gap: 6px; margin: 0; }
+  .card-bar-row .btn { width: 100%; min-width: 0; flex: none; }
+  .card-bar.many { width: 176px; }
+  .card-bar.many .card-bar-row { display: grid; grid-template-columns: 1fr 1fr; }
+  .card-bar.many .btn { padding: 6px 4px; }
+  .card-bar.has-slider .card-bar-slider { flex-direction: column; gap: 2px; }
+  .card-bar-slider input[type=range] { width: 100%; flex: none; }
+  .card-bar-value { min-width: 0; text-align: center; font-size: .9rem; }
+}
 `;
   document.head.append(s);
 }

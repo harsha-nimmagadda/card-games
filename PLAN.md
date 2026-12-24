@@ -96,3 +96,35 @@ Budget: a mid-range phone must hold 60 fps while animating. Check with `?debug` 
 - **No per-frame `shadowBlur`, `filter` or big gradients**, and no per-frame allocation in hot loops.
 - **Network**: views are sent after every change; keep them small (a few KB). Large ones are chunked by the transport
   but still cost time on phones.
+
+## Polish pass (status)
+
+Goal: every game reaches the level of the finished Notebook Games and feels like its own app (own look, fonts, deck, sounds,
+start and results screens), ready to split out later. Claude only, one game at a time, ask before starting the next game.
+
+- **Step 1, review and directions: approved** (24 Dec 2026). Directions, families, order and per-game "Fix first" lists are in
+  `docs/art-direction.html`.
+- **Shared fixes: done.** See "Shared pieces" below.
+- **Next: Texas Hold'em**, then Teen Patti, Blackjack, Indian Rummy, Least Count, Hearts, Spades, Bluff, Crazy Eights, Go Fish, Solitaire.
+
+Approved rule decisions, to be done in each game's own pass:
+- Teen Patti: a seen player may not demand a Show against a blind player.
+- Indian Rummy: drop only before drawing; no discarding the card just taken from the open pile; a discarded joker cannot be picked up.
+- Least Count: default knock-out at 100 points, 200 stays in the settings.
+- Online: 60 s turn limit, on by default, host can switch it off (done).
+
+### Shared pieces (use these when polishing a game)
+
+- `ViewSummary.quiet` (housekeeping such as "Next hand": no "Your turn!"), `turnSeat` (whose turn it really is when others may also act:
+  Bluff calls, Crazy Eights catches), `lingerMs` (pass & play: keep the mover's view up before the hand-off screen).
+- `Outcome.title` replaces the shell's result title. Without it, nobody winning means "It's a draw", or "Game over" when solo.
+- `GameDef.renderHero()` and `renderResults(ctx)`: own title art and results panel. `html[data-game="<id>"]` is set on the game page,
+  lobby and match; import a `theme.css` from the game's `index.ts` with every rule scoped under it.
+- `createUI: lazyUI(() => import('./ui')...)`: a game's UI and art load only when it is opened. Keep big assets imported from `ui.ts`.
+- `new CardTable(mount, draw, { skin, drawStatic })`: `TableSkin` (src/cards/render.ts) sets paper, suit colours, fonts, courts, card back
+  and plate colours. Cards are painted once per size into bitmaps; web fonts are loaded and the cards repainted by themselves.
+- `SampleBank` (src/audio/samples.ts) for recorded sounds; it follows the mute and volume settings.
+- Phone on its side (landscape, height up to 520 px): one top row, action bar in a column on the right, table gets the full height.
+  Games still need their own short layout where the player's plate meets the piles (Rummy, Crazy Eights, Bluff, Go Fish, Teen Patti,
+  Hold'em with six players).
+- `MatchRunner.setPaused()`: the game clock stops while the hand-off screen is up. `turnLimitMs`: a bot finishes an idle player's turn.

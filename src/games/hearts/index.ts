@@ -1,5 +1,6 @@
 import { h } from '../../ui/dom';
 import { segmented, toggle } from '../../ui/widgets';
+import { lazyUI } from '../lazyUI';
 import type { GameDef } from '../types';
 import {
   DEFAULT_SETTINGS,
@@ -10,7 +11,6 @@ import {
   type HeartsState,
   type HeartsView,
 } from './engine';
-import { createUI } from './ui';
 
 /** Home-card icon: Q♠ and ♥ cards with gold accent. viewBox 0 0 100 100. */
 const icon = `
@@ -67,7 +67,7 @@ const game: GameDef<HeartsState, HeartsAction, HeartsView, HeartsSettings> = {
     },
   },
   engine,
-  createUI,
+  createUI: lazyUI(() => import('./ui').then((m) => m.createUI)),
 };
 
 export default game;

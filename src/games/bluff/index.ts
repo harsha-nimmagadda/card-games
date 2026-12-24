@@ -1,8 +1,8 @@
 import { h } from '../../ui/dom';
 import { segmented } from '../../ui/widgets';
+import { lazyUI } from '../lazyUI';
 import type { GameDef } from '../types';
 import { DEFAULT_SETTINGS, engine, parseSettings, type BluffAction, type BluffSettings, type BluffState, type BluffView } from './engine';
-import { createUI } from './ui';
 
 /** Home-card icon: two face-down/angled cards with a gold question/exclamation badge. viewBox 0 0 100 100. */
 const icon = `
@@ -67,7 +67,7 @@ const game: GameDef<BluffState, BluffAction, BluffView, BluffSettings> = {
     },
   },
   engine,
-  createUI,
+  createUI: lazyUI(() => import('./ui').then((m) => m.createUI)),
 };
 
 export default game;

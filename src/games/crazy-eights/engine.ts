@@ -802,6 +802,7 @@ export function summary(v: CEView): ViewSummary {
       scores,
       status,
       outcome: null,
+      quiet: true,
     };
   }
 
@@ -811,7 +812,7 @@ export function summary(v: CEView): ViewSummary {
       if (s !== v.turn && s !== v.catchable) toAct.push(s);
     }
   }
-  return { toAct, scores, status, outcome: null };
+  return { toAct, scores, status, outcome: null, turnSeat: v.turn, lingerMs: v.last?.t === 'draw' ? 1200 : undefined };
 }
 
 export function parseAction(x: unknown): CEAction | null {

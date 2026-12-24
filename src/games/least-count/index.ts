@@ -1,5 +1,6 @@
 import { h } from '../../ui/dom';
 import { segmented, toggle } from '../../ui/widgets';
+import { lazyUI } from '../lazyUI';
 import type { GameDef } from '../types';
 import {
   DEFAULT_SETTINGS,
@@ -10,7 +11,6 @@ import {
   type LCState,
   type LCView,
 } from './engine';
-import { createUI } from './ui';
 
 /** Home-card icon: Ace of Hearts & a Joker star card with gold accent. viewBox 0 0 100 100. */
 const icon = `
@@ -148,7 +148,7 @@ const game: GameDef<LCState, LCAction, LCView, LCSettings> = {
     },
   },
   engine,
-  createUI,
+  createUI: lazyUI(() => import('./ui').then((m) => m.createUI)),
 };
 
 export default game;

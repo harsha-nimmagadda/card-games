@@ -20,6 +20,7 @@
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; }
+html { background-color: var(--bg); }
 body {
   background-color: var(--bg);
   background-image:
@@ -453,4 +454,50 @@ table.results tr.me td { background: rgba(232, 182, 76, .12); }
   .tagline { display: none; }
   .curtain-big { font-size: 1.35rem; }
   .card-icon { width: 64px; height: 64px; }
+}
+
+/* ---- turn alerts ---- */
+.mbar-status.my-turn { color: var(--ink, var(--accent)); font-weight: 700; animation: my-turn-pulse 1.6s ease-in-out infinite; }
+@keyframes my-turn-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .6; } }
+.turn-banner {
+  position: absolute; left: 50%; top: 38%; z-index: 6; pointer-events: none;
+  padding: 8px 24px; border: 2px solid var(--ink); border-radius: 999px; background: rgba(5, 20, 13, .94);
+  color: var(--ink); font-family: var(--font-display); font-size: clamp(1.5rem, 7vw, 2.2rem); font-weight: 700; white-space: nowrap;
+  max-width: 94%; overflow: hidden; text-overflow: ellipsis;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .45); animation: turn-banner 1.5s ease-out forwards;
+}
+@keyframes turn-banner {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(.7); }
+  14% { opacity: 1; transform: translate(-50%, -50%) scale(1.06); }
+  24% { transform: translate(-50%, -50%) scale(1); }
+  78% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  100% { opacity: 0; transform: translate(-50%, -65%) scale(1); }
+}
+.turn-warn {
+  position: absolute; left: 50%; top: 6px; transform: translateX(-50%); z-index: 6; pointer-events: none; white-space: nowrap;
+  padding: 5px 14px; border-radius: 999px; background: #7f1d1d; color: #fff; font-weight: 700; font-size: .9rem;
+}
+.vol { width: 110px; accent-color: var(--accent); }
+.gamepage-top { align-items: center; }
+.gamepage-blurb { margin: 0; font-size: 1.05rem; line-height: 1.4; }
+.rules-panel summary { cursor: pointer; font-weight: 700; min-height: 28px; }
+.rules-panel .rules { margin-top: 10px; }
+.gamepage-body > * { flex: none; }
+.load-error { margin: auto; padding: 24px; text-align: center; }
+@media (max-width: 480px) { .gamepage-top { flex-direction: row; } }
+
+/* ---- phone on its side: one top row, the table gets the rest ---- */
+@media (orientation: landscape) and (max-height: 520px) {
+  .match { display: grid; grid-template-columns: minmax(230px, 46%) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .match .mbar { padding: calc(3px + env(safe-area-inset-top)) 6px 3px calc(8px + env(safe-area-inset-left)); order: 0; }
+  .match .strip { align-self: center; padding: calc(3px + env(safe-area-inset-top)) calc(8px + env(safe-area-inset-right)) 3px 2px; }
+  .match .stage-wrap { grid-column: 1 / -1; align-self: stretch; }
+  .match .strip { scrollbar-width: none; }
+  .match .icon-btn { width: 36px; height: 36px; min-height: 0; }
+  .gamepage-body { max-width: 720px; }
+  .gamepage .menu { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); max-width: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mbar-status.my-turn { animation: none; }
+  .turn-banner { animation: none; opacity: 1; transform: translate(-50%, -50%); }
 }

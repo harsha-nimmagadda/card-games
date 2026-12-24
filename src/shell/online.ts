@@ -10,10 +10,31 @@ import { ChatPanel } from '../ui/chat';
 import { closeAllModals, confirmDialog } from '../ui/dialog';
 import { h } from '../ui/dom';
 import { clearToasts, toast } from '../ui/toast';
+import { toggle } from '../ui/widgets';
 import type { App } from './app';
 import { MatchScreen, type MatchSource } from './matchScreen';
 import { MatchRunner } from './runner';
 import { sfx } from './sfx';
+import { setActiveGame } from './theme';
+
+/** Online turn limit: after this long a bot finishes the turn. Travels inside the lobby settings as `onlineTurn`. */
+export const TURN_LIMIT_S = 60;
+
+export function turnLimitOf(settings: unknown): number {
+  const v = (settings as { onlineTurn?: unknown } | null)?.onlineTurn;
+  return v === TURN_LIMIT_S ? TURN_LIMIT_S : 0;
+}
+
+/** Two people often keep the default name; number the repeats so results never read "Player beat Player". */
+export function uniqueNames(names: readonly string[]): string[] {
+  const used = new Set<string>();
+  return names.map((name) => {
+    let out = name;
+    for (let k = 2; used.has(out.toLowerCase()); k++) out = `${name.slice(0, 17)} ${k}`;
+    used.add(out.toLowerCase());
+    return out;
+  });
+}
 
 /** Filled slots in slot order = seats 0..n-1. */
 export function seatPlan(l: Lobby): LobbySlot[] {
@@ -57,6 +78,7 @@ export class OnlineRoom {
     this.session.onChat = (line) => this.chat.addLine(line);
     this.session.onLobby = () => this.renderLobby();
     if (host) {
+      host.setSettings(this.withTurnLimit(host.lobby.settings));
       host.onAction = (slot, a) => {
         const seat = this.seatOfSlot.get(slot);
         if (seat !== undefined) this.runner?.submit(seat, a);
@@ -88,6 +110,10 @@ export class OnlineRoom {
     }
   }
 
+  private withTurnLimit(settings: unknown): Record<string, unknown> {
+    return { ...(settings as Record<string, unknown>), onlineTurn: this.app.prefs.turnLimit ? TURN_LIMIT_S : 0 };
+  }
+
   get myId(): SlotId {
     return this.guest ? this.guest.myId : 0;
   }
@@ -108,6 +134,7 @@ export class OnlineRoom {
     this.endMatch();
     this.chat.setMode('lobby');
     this.lobbyEl = h('div', { class: 'screen lobby' });
+    this.parts = null;
     this.app.root.replaceChildren(this.lobbyEl);
     this.renderLobby();
   }
@@ -121,12 +148,21 @@ export class OnlineRoom {
     this.seatOfSlot.clear();
   }
 
-  private renderLobby(): void {
-    const el = this.lobbyEl;
-    if (!el || this.match) return;
-    const l = this.lobby;
-    const game = this.game;
-    const code = l.code;
+  /**
+   * The lobby is built once (showLobby) and then patched per section. Lobby updates arrive often (every ping-time
+   * change), and rebuilding everything would move the chat box (closing the phone keyboard) and close an open
+   * <select> (the host's game picker, a bot's level).
+   */
+  private parts: {
+    game: HTMLElement;
+    settings: HTMLElement;
+    slots: HTMLElement;
+    actions: HTMLElement;
+    keys: { game: string; settings: string; slots: string; actions: string };
+  } | null = null;
+
+  private buildLobbySkeleton(el: HTMLElement): void {
+    const code = this.lobby.code;
     const link = shareLink(code, location);
     const copyBtn = h('button', { class: 'btn small', text: '📋 Copy invite link', attrs: { type: 'button' } });
     copyBtn.addEventListener('click', async () => {
@@ -139,63 +175,14 @@ export class OnlineRoom {
       setTimeout(() => (copyBtn.textContent = '📋 Copy invite link'), 1800);
     });
     const leave = h('button', { class: 'btn small', text: 'Leave', attrs: { type: 'button' }, on: { click: () => void this.leave() } });
-
-    // Game picker (host) / game name (guest).
-    let gameEl: HTMLElement;
-    if (this.host) {
-      const host = this.host;
-      const sel = h('select', { class: 'game-select', attrs: { 'aria-label': 'Game' } }, ...GAMES.map((g) => h('option', { text: `${g.name} (${g.minPlayers}–${g.maxPlayers})`, attrs: { value: g.id } })));
-      sel.value = l.game;
-      sel.addEventListener('change', () => {
-        const g = getGame(sel.value);
-        if (g) host.setGame(g.id, this.app.settingsFor(g) as Record<string, unknown>);
-      });
-      gameEl = h('label', { class: 'field' }, h('span', { class: 'field-label', text: 'Game' }), sel);
-    } else {
-      gameEl = h('div', { class: 'field' }, h('span', { class: 'field-label', text: 'Game (host picks)' }), h('div', { class: 'game-name', text: game?.name ?? l.game }));
-    }
-
-    // Settings.
-    const settingsEl = h('div', { class: 'lobby-settings' });
-    if (game) {
-      settingsEl.append(
-        game.settings.form(
-          () => game.settings.parse(this.lobby.settings),
-          (s) => {
-            if (!this.host) return;
-            this.host.setSettings(s as Record<string, unknown>);
-            this.app.prefs.settings[game.id] = s;
-            this.app.save();
-          },
-          !this.host,
-        ),
-      );
-    }
-
-    // Seats: show up to the game's max, plus any filled slots beyond it.
-    const max = game?.maxPlayers ?? l.slots.length;
-    const seats = seatPlan(l);
-    const shown = l.slots.filter((s, i) => s.kind !== 'empty' || i < max);
-    const slotsEl = h('div', { class: 'slots' }, ...shown.map((s) => this.slotCard(s, seats.indexOf(s))));
-
-    const ok = canStart(l, game);
-    let actions: HTMLElement;
-    if (this.host) {
-      const start = h('button', { class: 'btn big primary', text: 'Start match', attrs: { type: 'button' }, on: { click: () => this.hostStart() } });
-      start.disabled = !ok.ok;
-      actions = h('div', { class: 'lobby-actions' }, ok.why ? h('p', { class: 'hint', text: ok.why }) : null, start);
-    } else {
-      const me = l.slots[this.myId];
-      const ready = !!me?.ready;
-      const btn = h('button', {
-        class: `btn big ${ready ? '' : 'primary'}`,
-        text: ready ? 'Not ready' : "I'm ready",
-        attrs: { type: 'button', 'aria-pressed': String(ready) },
-        on: { click: () => this.guest!.setReady(!ready) },
-      });
-      actions = h('div', { class: 'lobby-actions' }, h('p', { class: 'hint', text: ready ? 'Waiting for the host to start…' : 'Press ready when you are set.' }), btn);
-    }
-
+    const parts = {
+      game: h('div', { class: 'lobby-game' }),
+      settings: h('div', { class: 'lobby-settings' }),
+      slots: h('div', { class: 'slots' }),
+      actions: h('div', { class: 'lobby-actions' }),
+      keys: { game: '', settings: '', slots: '', actions: '' },
+    };
+    this.parts = parts;
     el.replaceChildren(
       h(
         'header',
@@ -203,9 +190,111 @@ export class OnlineRoom {
         h('div', { class: 'room' }, h('span', { class: 'field-label', text: 'Room code' }), h('div', { class: 'room-code', text: code, attrs: { 'aria-label': `Room code ${code.split('').join(' ')}` } })),
         h('div', { class: 'room-btns' }, copyBtn, leave),
       ),
-      h('div', { class: 'lobby-grid' }, h('section', { class: 'panel' }, gameEl, h('h3', { class: 'sub', text: 'Settings' }), settingsEl, h('h3', { class: 'sub', text: 'Players' }), slotsEl), this.chat.el),
-      actions,
+      h('div', { class: 'lobby-grid' }, h('section', { class: 'panel' }, parts.game, h('h3', { class: 'sub', text: 'Settings' }), parts.settings, h('h3', { class: 'sub', text: 'Players' }), parts.slots), this.chat.el),
+      parts.actions,
     );
+  }
+
+  private renderLobby(): void {
+    const el = this.lobbyEl;
+    if (!el || this.match) return;
+    if (!this.parts || !el.contains(this.parts.slots)) this.buildLobbySkeleton(el);
+    const parts = this.parts!;
+    const l = this.lobby;
+    const game = this.game;
+    setActiveGame(l.game);
+
+    // Game picker (host) / game name (guest). The host's <select> is created once and only re-synced.
+    if (parts.keys.game !== l.game) {
+      parts.keys.game = l.game;
+      const existing = parts.game.querySelector<HTMLSelectElement>('select.game-select');
+      if (this.host && existing) {
+        if (existing.value !== l.game) existing.value = l.game;
+      } else if (this.host) {
+        const host = this.host;
+        const sel = h('select', { class: 'game-select', attrs: { 'aria-label': 'Game' } }, ...GAMES.map((g) => h('option', { text: `${g.name} (${g.minPlayers}–${g.maxPlayers})`, attrs: { value: g.id } })));
+        sel.value = l.game;
+        sel.addEventListener('change', () => {
+          const g = getGame(sel.value);
+          if (g) host.setGame(g.id, this.withTurnLimit(this.app.settingsFor(g)));
+        });
+        parts.game.replaceChildren(h('label', { class: 'field' }, h('span', { class: 'field-label', text: 'Game' }), sel));
+      } else {
+        parts.game.replaceChildren(h('div', { class: 'field' }, h('span', { class: 'field-label', text: 'Game (host picks)' }), h('div', { class: 'game-name', text: game?.name ?? l.game })));
+      }
+    }
+
+    // Settings (rebuilt only when the game or the settings change).
+    const settingsKey = `${l.game}|${JSON.stringify(l.settings)}`;
+    if (parts.keys.settings !== settingsKey) {
+      parts.keys.settings = settingsKey;
+      parts.settings.replaceChildren();
+      if (game) {
+        parts.settings.append(
+          game.settings.form(
+            () => game.settings.parse(this.lobby.settings),
+            (st) => {
+              if (!this.host) return;
+              this.host.setSettings(this.withTurnLimit(st));
+              this.app.prefs.settings[game.id] = st;
+              this.app.save();
+            },
+            !this.host,
+          ),
+          toggle(
+            'Turn time limit',
+            () => turnLimitOf(this.lobby.settings) > 0,
+            (on) => {
+              if (!this.host) return;
+              this.app.prefs.turnLimit = on;
+              this.app.save();
+              this.host.setSettings(this.withTurnLimit(this.lobby.settings));
+            },
+            { disabled: !this.host, hint: `If someone takes longer than ${TURN_LIMIT_S} seconds, a bot plays that turn for them.` },
+          ),
+        );
+        game.createUI.preload?.();
+      }
+    }
+
+    // Seats: show up to the game's max, plus any filled slots beyond it. Ping times are patched in place.
+    const max = game?.maxPlayers ?? l.slots.length;
+    const seats = seatPlan(l);
+    const shown = l.slots.filter((s, i) => s.kind !== 'empty' || i < max);
+    const slotsKey = JSON.stringify([max, shown.map(({ rtt: _rtt, ...rest }) => rest)]);
+    if (parts.keys.slots !== slotsKey) {
+      parts.keys.slots = slotsKey;
+      parts.slots.replaceChildren(...shown.map((s) => this.slotCard(s, seats.indexOf(s))));
+    } else {
+      for (const s of shown) {
+        const tag = parts.slots.querySelector<HTMLElement>(`[data-rtt-slot="${s.id}"]`);
+        const txt = s.rtt !== undefined ? `${s.rtt} ms` : '';
+        if (tag && tag.textContent !== txt) tag.textContent = txt;
+      }
+    }
+
+    // Start / ready.
+    const ok = canStart(l, game);
+    const me = l.slots[this.myId];
+    const ready = !!me?.ready;
+    const actionsKey = JSON.stringify([ok, ready, !!this.host]);
+    if (parts.keys.actions !== actionsKey) {
+      parts.keys.actions = actionsKey;
+      if (this.host) {
+        const start = h('button', { class: 'btn big primary', text: 'Start match', attrs: { type: 'button' }, on: { click: () => this.hostStart() } });
+        start.disabled = !ok.ok;
+        parts.actions.replaceChildren(start);
+        if (ok.why) parts.actions.prepend(h('p', { class: 'hint', text: ok.why }));
+      } else {
+        const btn = h('button', {
+          class: `btn big ${ready ? '' : 'primary'}`,
+          text: ready ? 'Not ready' : "I'm ready",
+          attrs: { type: 'button', 'aria-pressed': String(ready) },
+          on: { click: () => this.guest!.setReady(!ready) },
+        });
+        parts.actions.replaceChildren(h('p', { class: 'hint', text: ready ? 'Waiting for the host to start…' : 'Press ready when you are set.' }), btn);
+      }
+    }
   }
 
   private slotCard(s: LobbySlot, seat: number): HTMLElement {
@@ -215,7 +304,7 @@ export class OnlineRoom {
     if (s.kind === 'host') badges.push(h('span', { class: 'tag', text: 'Host' }));
     if (s.kind === 'bot') badges.push(h('span', { class: 'tag', text: `Bot · ${s.botLevel ?? 'normal'}` }));
     if (s.kind === 'guest') badges.push(h('span', { class: `tag ${s.ready ? 'ok' : 'wait'}`, text: s.ready ? 'Ready' : 'Not ready' }));
-    if (s.rtt !== undefined) badges.push(h('span', { class: 'tag dim', text: `${s.rtt} ms` }));
+    if (s.kind === 'guest') badges.push(h('span', { class: 'tag dim', text: s.rtt !== undefined ? `${s.rtt} ms` : '', attrs: { 'data-rtt-slot': String(s.id) } }));
     if (s.voiceId) badges.push(h('span', { class: 'tag voice', text: '🎤', attrs: { title: 'In voice chat' } }));
     const title = s.kind === 'empty' ? 'Open seat' : s.name + (s.id === this.myId ? ' (you)' : '');
     card.append(h('i', { class: 'ink-dot' }), h('div', { class: 'slot-body' }, h('div', { class: 'slot-name', text: title }), h('div', { class: 'slot-tags' }, ...badges)));
@@ -273,15 +362,17 @@ export class OnlineRoom {
     if (!game || !canStart(host.lobby, game).ok) return;
     this.endMatch();
     const slots = seatPlan(host.lobby);
+    const names = uniqueNames(slots.map((s, i) => s.name || `Player ${i + 1}`));
+    const turnLimit = turnLimitOf(host.lobby.settings);
     const players: PlayerInfo[] = slots.map((s, i) => ({
       seat: i,
-      name: s.name || `Player ${i + 1}`,
+      name: names[i]!,
       kind: s.kind === 'bot' ? 'bot' : 'human',
       botLevel: s.kind === 'bot' ? (s.botLevel ?? 'normal') : undefined,
     }));
     slots.forEach((s, i) => this.seatOfSlot.set(s.id, i));
     const settings = game.settings.parse(host.lobby.settings);
-    const runner = new MatchRunner(game, players, settings);
+    const runner = new MatchRunner(game, players, settings, { turnLimitMs: turnLimit * 1000 });
     this.runner = runner;
     const broadcast = () => host.sendViews((slot) => {
       const seat = this.seatOfSlot.get(slot);
@@ -292,7 +383,7 @@ export class OnlineRoom {
       if (seat === undefined) return null;
       return {
         game: game.id,
-        settings: settings as Record<string, unknown>,
+        settings: { ...(settings as Record<string, unknown>), onlineTurn: turnLimit },
         seat,
         players: players.map((p) => ({ seat: p.seat, name: p.name, kind: p.kind })),
         view: runner.view(seat),
@@ -317,6 +408,7 @@ export class OnlineRoom {
       players,
       settings,
       localSeats: [0],
+      turnLimitMs: turnLimit * 1000,
       source,
       chat: this.chat,
       onBack: () => void this.leaveMatch(),
@@ -352,6 +444,7 @@ export class OnlineRoom {
       settings: start.settings,
       localSeats: [start.seat],
       guestSeat: start.seat,
+      turnLimitMs: turnLimitOf(start.settings) * 1000,
       source: src,
       chat: this.chat,
       onBack: () => void this.leaveMatch(),

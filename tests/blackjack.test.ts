@@ -318,7 +318,7 @@ describe('blackjack engine', () => {
     const over = tick(s, 10 + DEALER_TICK_MS + ROUND_OVER_MS)!;
     expect(over.phase).toBe('over');
     const sum = summary(view(over, 0));
-    expect(sum.outcome).toEqual({ winners: [0], text: 'Finished with 1150 chips (+150)' });
+    expect(sum.outcome).toEqual({ winners: [0], title: 'You beat the house!', text: 'Finished with 1150 chips (+150)' });
 
     // Single player finishing below starting chips -> winners: []
     let s2 = withShoe(init(players(1), { ...baseSettings, rounds: 10 }, 1, 0), ['5S', 'TH', '7C', 'KD']);
@@ -328,7 +328,7 @@ describe('blackjack engine', () => {
     s2 = tick(s2, 20 + DEALER_TICK_MS)!;
     const over2 = apply(s2, 0, { t: 'next' }, 100)!;
     expect(over2.phase).toBe('over');
-    expect(summary(view(over2, 0)).outcome).toEqual({ winners: [], text: 'Finished with 900 chips (-100)' });
+    expect(summary(view(over2, 0)).outcome).toEqual({ winners: [], title: 'The house wins', text: 'Finished with 900 chips (-100)' });
 
     // Multi-player broke elimination: P0 goes all-in and loses -> out next round
     let s3 = withShoe(init(players(2), { ...baseSettings, startingChips: 500, rounds: 'broke' }, 1, 0), [

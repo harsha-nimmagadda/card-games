@@ -14,6 +14,70 @@ export const CREAM = '#f3ead3';
 export const FELT = '#0b5d3b';
 export const FELT_DARK = '#063d27';
 
+/**
+ * The look of the deck and table furniture for one game. Everything has a default (the classic felt table), so a game
+ * only lists what it changes. Pass it to `new CardTable(mount, draw, { skin })`; it applies until the table is destroyed.
+ * Cards are painted once per size into bitmaps, so detailed art costs nothing per frame.
+ */
+export interface TableSkin {
+  /** Unique per look (part of the bitmap cache key). */
+  id: string;
+  /** Card paper, outline and corner radius (fraction of the width). */
+  face?: string;
+  edge?: string;
+  radius?: number;
+  /** Suit colours. Two reds or blacks may differ, so suits are easier to tell apart. */
+  suits?: Record<Suit, string>;
+  /** CSS font families. `rankFont` = card ranks and headings, `font` = names, counts and labels. */
+  rankFont?: string;
+  font?: string;
+  /** Labels on the table, the accent (active seat, chips text) and the name plates. */
+  text?: string;
+  accent?: string;
+  plate?: string;
+  plateLine?: string;
+  /** Colour of the avatar letter on a seat colour. */
+  plateInk?: string;
+  /** Outline behind text drawn straight on the table. */
+  halo?: string;
+  /** Replaces the middle of J, Q, K (rank 11..13); corners are already drawn. */
+  court?: (g: CanvasRenderingContext2D, rank: 11 | 12 | 13, suit: Suit, w: number, h: number, color: string) => void;
+  /** Replaces the card back. Paint the whole card, starting with paintBlank(). */
+  back?: (g: CanvasRenderingContext2D, w: number, h: number) => void;
+}
+
+type FullSkin = Required<Omit<TableSkin, 'court' | 'back'>> & Pick<TableSkin, 'court' | 'back'>;
+
+const CLASSIC: FullSkin = {
+  id: 'classic',
+  face: '#fdfcf7',
+  edge: 'rgba(0,0,0,.35)',
+  radius: 0.08,
+  suits: { S: BLACK, H: RED, D: RED, C: BLACK },
+  rankFont: SERIF,
+  font: UI_FONT,
+  text: CREAM,
+  accent: GOLD,
+  plate: 'rgba(5,20,13,.85)',
+  plateLine: 'rgba(201,164,76,.45)',
+  plateInk: '#10251a',
+  halo: 'rgba(0,0,0,.45)',
+};
+
+let skin: FullSkin = CLASSIC;
+
+/** The look in use right now (for a game's own drawing helpers). */
+export const currentSkin = (): Readonly<FullSkin> => skin;
+
+export function setSkin(s: TableSkin | null): void {
+  skin = s ? { ...CLASSIC, ...s } : CLASSIC;
+}
+
+/** Forget painted cards, e.g. once a web font used on them has loaded. */
+export function clearCardCache(): void {
+  cache.clear();
+}
+
 /** Height / width of a playing card. */
 export const CARD_RATIO = 1.4;
 
@@ -35,7 +99,7 @@ export function drawSuit(ctx: CanvasRenderingContext2D, suit: Suit, cx: number, 
   ctx.save();
   ctx.translate(cx, cy);
   ctx.scale(s / 100, s / 100);
-  ctx.fillStyle = color ?? (suit === 'H' || suit === 'D' ? RED : BLACK);
+  ctx.fillStyle = color ?? skin.suits[suit];
   ctx.beginPath();
   switch (suit) {
     case 'H':
@@ -92,7 +156,7 @@ const dprNow = () => Math.min(2, (typeof window !== 'undefined' && window.device
 
 function cached(key: string, w: number, h: number, paint: (g: CanvasRenderingContext2D, w: number, h: number) => void): HTMLCanvasElement {
   const dpr = dprNow();
-  const k = `${key}|${Math.round(w * 2)}|${dpr}`;
+  const k = `${skin.id}|${key}|${Math.round(w * 2)}|${dpr}`;
   let c = cache.get(k);
   if (!c) {
     if (cache.size > 400) cache.clear();
@@ -121,13 +185,13 @@ const PIPS: Record<number, [number, number][]> = {
 };
 
 /** Paint a blank card (white, rounded, thin border). Exposed for custom decks (Crazy Eights). */
-export function paintBlank(g: CanvasRenderingContext2D, w: number, h: number, fill = '#fdfcf7'): void {
-  const r = w * 0.08;
+export function paintBlank(g: CanvasRenderingContext2D, w: number, h: number, fill = skin.face): void {
+  const r = w * skin.radius;
   roundRect(g, 0.5, 0.5, w - 1, h - 1, r);
   g.fillStyle = fill;
   g.fill();
   g.lineWidth = 1;
-  g.strokeStyle = 'rgba(0,0,0,.35)';
+  g.strokeStyle = skin.edge;
   g.stroke();
 }
 
@@ -136,7 +200,7 @@ function paintFace(g: CanvasRenderingContext2D, card: Card, w: number, h: number
   if (isJoker(card)) return paintJoker(g, card, w, h);
   const suit = card[1] as Suit;
   const rank = rankOf(card);
-  const color = suit === 'H' || suit === 'D' ? RED : BLACK;
+  const color = skin.suits[suit];
   const label = card[0] === 'T' ? '10' : card[0]!;
   // corner indices (top-left, and rotated bottom-right)
   const fs = w * (label === '10' ? 0.22 : 0.25);
@@ -147,7 +211,7 @@ function paintFace(g: CanvasRenderingContext2D, card: Card, w: number, h: number
       g.rotate(Math.PI);
     }
     g.fillStyle = color;
-    g.font = `700 ${fs}px ${SERIF}`;
+    g.font = `700 ${fs}px ${skin.rankFont}`;
     g.textAlign = 'center';
     g.textBaseline = 'alphabetic';
     const cx = w * 0.14;
@@ -175,6 +239,8 @@ function paintFace(g: CanvasRenderingContext2D, card: Card, w: number, h: number
       drawSuit(g, suit, 0, 0, ps);
       g.restore();
     }
+  } else if (skin.court) {
+    skin.court(g, rank as 11 | 12 | 13, suit, w, h, color);
   } else {
     // court card: framed panel with a big letter, a suit pip and a small crown/flourish
     const fx = w * 0.24;
@@ -182,7 +248,7 @@ function paintFace(g: CanvasRenderingContext2D, card: Card, w: number, h: number
     const fw = w * 0.52;
     const fh = h * 0.74;
     const grad = g.createLinearGradient(0, fy, 0, fy + fh);
-    grad.addColorStop(0, color === RED ? '#fde8e8' : '#e8ecf6');
+    grad.addColorStop(0, suit === 'H' || suit === 'D' ? '#fde8e8' : '#e8ecf6');
     grad.addColorStop(1, '#fff7e0');
     roundRect(g, fx, fy, fw, fh, w * 0.04);
     g.fillStyle = grad;
@@ -225,7 +291,7 @@ function paintFace(g: CanvasRenderingContext2D, card: Card, w: number, h: number
     }
     g.fill();
     g.fillStyle = color;
-    g.font = `700 ${fw * 0.62}px ${SERIF}`;
+    g.font = `700 ${fw * 0.62}px ${skin.rankFont}`;
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     g.fillText(card[0]!, ex, fy + fh * 0.56);
@@ -234,9 +300,9 @@ function paintFace(g: CanvasRenderingContext2D, card: Card, w: number, h: number
 }
 
 function paintJoker(g: CanvasRenderingContext2D, card: Card, w: number, h: number): void {
-  const color = card === 'X2' ? RED : BLACK;
+  const color = card === 'X2' ? skin.suits.H : skin.suits.S;
   g.fillStyle = color;
-  g.font = `700 ${w * 0.15}px ${SERIF}`;
+  g.font = `700 ${w * 0.15}px ${skin.rankFont}`;
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   const letters = 'JOKER';
@@ -252,7 +318,7 @@ function paintJoker(g: CanvasRenderingContext2D, card: Card, w: number, h: numbe
     g.lineTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
   }
   g.closePath();
-  g.fillStyle = card === 'X2' ? RED : '#d9a52b';
+  g.fillStyle = card === 'X2' ? skin.suits.H : skin.accent;
   g.fill();
   g.lineWidth = 1;
   g.strokeStyle = BLACK;
@@ -262,6 +328,7 @@ function paintJoker(g: CanvasRenderingContext2D, card: Card, w: number, h: numbe
 export type BackStyle = 'red' | 'blue';
 
 function paintBack(g: CanvasRenderingContext2D, w: number, h: number, style: BackStyle): void {
+  if (skin.back) return skin.back(g, w, h);
   paintBlank(g, w, h);
   const m = w * 0.07;
   const base = style === 'red' ? '#a3162c' : '#1d3f8f';
@@ -342,18 +409,18 @@ function drawImageCard(ctx: CanvasRenderingContext2D, img: HTMLCanvasElement, cx
   if (o.alpha !== undefined) ctx.globalAlpha = o.alpha;
   if (o.shadow !== false) {
     // cheap shadow: an offset translucent rounded rect (no shadowBlur per frame)
-    roundRect(ctx, -w / 2 + 1, -h / 2 + 2, w, h, w * 0.08);
+    roundRect(ctx, -w / 2 + 1, -h / 2 + 2, w, h, w * skin.radius);
     ctx.fillStyle = 'rgba(0,0,0,.28)';
     ctx.fill();
   }
   if (o.highlight) {
-    roundRect(ctx, -w / 2 - 3, -h / 2 - 3, w + 6, h + 6, w * 0.1);
+    roundRect(ctx, -w / 2 - 3, -h / 2 - 3, w + 6, h + 6, w * (skin.radius + 0.02));
     ctx.fillStyle = o.highlight;
     ctx.fill();
   }
   ctx.drawImage(img, -w / 2 - 0.5, -h / 2 - 0.5, img.width / dprNow(), img.height / dprNow());
   if (o.dim) {
-    roundRect(ctx, -w / 2, -h / 2, w, h, w * 0.08);
+    roundRect(ctx, -w / 2, -h / 2, w, h, w * skin.radius);
     ctx.fillStyle = 'rgba(20,30,25,.38)';
     ctx.fill();
   }
@@ -364,14 +431,14 @@ function drawImageCard(ctx: CanvasRenderingContext2D, img: HTMLCanvasElement, cx
 export function drawSlot(ctx: CanvasRenderingContext2D, cx: number, cy: number, w: number, label?: string): void {
   const h = w * CARD_RATIO;
   ctx.save();
-  roundRect(ctx, cx - w / 2, cy - h / 2, w, h, w * 0.08);
+  roundRect(ctx, cx - w / 2, cy - h / 2, w, h, w * skin.radius);
   ctx.setLineDash([5, 4]);
   ctx.lineWidth = 1.5;
   ctx.strokeStyle = 'rgba(243,234,211,.35)';
   ctx.stroke();
   if (label) {
     ctx.fillStyle = 'rgba(243,234,211,.45)';
-    ctx.font = `600 ${Math.max(10, w * 0.16)}px ${UI_FONT}`;
+    ctx.font = `600 ${Math.max(10, w * 0.16)}px ${skin.font}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(label, cx, cy, w * 0.9);
@@ -457,7 +524,7 @@ export function pill(
 ): { w: number; h: number } {
   const size = o.size ?? 12;
   ctx.save();
-  ctx.font = `${o.bold === false ? 500 : 700} ${size}px ${UI_FONT}`;
+  ctx.font = `${o.bold === false ? 500 : 700} ${size}px ${skin.font}`;
   const tw = ctx.measureText(text).width;
   const w = tw + size * 1.1;
   const h = size * 1.6;
@@ -470,7 +537,7 @@ export function pill(
     ctx.strokeStyle = o.border;
     ctx.stroke();
   }
-  ctx.fillStyle = o.fg ?? CREAM;
+  ctx.fillStyle = o.fg ?? skin.text;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(text, cx, y + h / 2 + 0.5);
@@ -487,14 +554,14 @@ export function feltText(
   o: { size?: number; color?: string; align?: CanvasTextAlign; weight?: number; serif?: boolean; maxWidth?: number } = {},
 ): void {
   ctx.save();
-  ctx.font = `${o.weight ?? 600} ${o.size ?? 14}px ${o.serif ? SERIF : UI_FONT}`;
+  ctx.font = `${o.weight ?? 600} ${o.size ?? 14}px ${o.serif ? skin.rankFont : skin.font}`;
   ctx.textAlign = o.align ?? 'center';
   ctx.textBaseline = 'middle';
   ctx.lineJoin = 'round';
   ctx.lineWidth = 3;
-  ctx.strokeStyle = 'rgba(0,0,0,.45)';
+  ctx.strokeStyle = skin.halo;
   ctx.strokeText(text, x, y, o.maxWidth);
-  ctx.fillStyle = o.color ?? CREAM;
+  ctx.fillStyle = o.color ?? skin.text;
   ctx.fillText(text, x, y, o.maxWidth);
   ctx.restore();
 }
@@ -519,9 +586,9 @@ export interface SeatPlate {
 export function drawSeatPlate(ctx: CanvasRenderingContext2D, p: SeatPlate, cx: number, cy: number, scale = 1): { w: number; h: number } {
   const fs = 12.5 * scale;
   ctx.save();
-  ctx.font = `700 ${fs}px ${UI_FONT}`;
+  ctx.font = `700 ${fs}px ${skin.font}`;
   const nameW = Math.min(ctx.measureText(p.name).width, 110 * scale);
-  ctx.font = `500 ${fs * 0.9}px ${UI_FONT}`;
+  ctx.font = `500 ${fs * 0.9}px ${skin.font}`;
   const subW = p.sub ? ctx.measureText(p.sub).width : 0;
   const av = 26 * scale;
   const w = Math.max(nameW, subW) + av + 22 * scale;
@@ -530,16 +597,16 @@ export function drawSeatPlate(ctx: CanvasRenderingContext2D, p: SeatPlate, cx: n
   const y = cy - h / 2;
   ctx.globalAlpha = p.out ? 0.5 : 1;
   roundRect(ctx, x, y, w, h, h / 2);
-  ctx.fillStyle = 'rgba(5,20,13,.85)';
+  ctx.fillStyle = skin.plate;
   ctx.fill();
   ctx.lineWidth = p.active ? 2.5 : 1;
-  ctx.strokeStyle = p.active ? GOLD : 'rgba(201,164,76,.45)';
+  ctx.strokeStyle = p.active ? skin.accent : skin.plateLine;
   ctx.stroke();
   if (p.timer !== undefined && p.active) {
     ctx.beginPath();
     ctx.arc(x + h / 2, cy, av / 2 + 3 * scale, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0, Math.min(1, p.timer)));
     ctx.lineWidth = 3 * scale;
-    ctx.strokeStyle = p.timer < 0.25 ? '#ef4444' : GOLD;
+    ctx.strokeStyle = p.timer < 0.25 ? '#ef4444' : skin.accent;
     ctx.stroke();
   }
   // avatar
@@ -547,20 +614,20 @@ export function drawSeatPlate(ctx: CanvasRenderingContext2D, p: SeatPlate, cx: n
   ctx.arc(x + h / 2, cy, av / 2, 0, Math.PI * 2);
   ctx.fillStyle = p.color;
   ctx.fill();
-  ctx.fillStyle = '#10251a';
-  ctx.font = `800 ${av * 0.5}px ${UI_FONT}`;
+  ctx.fillStyle = skin.plateInk;
+  ctx.font = `800 ${av * 0.5}px ${skin.font}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(p.bot ? '⚙' : (p.name.trim()[0] ?? '?').toUpperCase(), x + h / 2, cy + 0.5);
   // text
   ctx.textAlign = 'left';
   const tx = x + h / 2 + av / 2 + 7 * scale;
-  ctx.fillStyle = CREAM;
-  ctx.font = `700 ${fs}px ${UI_FONT}`;
+  ctx.fillStyle = skin.text;
+  ctx.font = `700 ${fs}px ${skin.font}`;
   ctx.fillText(p.name, tx, p.sub ? cy - fs * 0.55 : cy, 110 * scale);
   if (p.sub) {
-    ctx.fillStyle = GOLD;
-    ctx.font = `500 ${fs * 0.9}px ${UI_FONT}`;
+    ctx.fillStyle = skin.accent;
+    ctx.font = `500 ${fs * 0.9}px ${skin.font}`;
     ctx.fillText(p.sub, tx, cy + fs * 0.65);
   }
   if (p.badge) {
@@ -574,7 +641,7 @@ export function drawSeatPlate(ctx: CanvasRenderingContext2D, p: SeatPlate, cx: n
     ctx.strokeStyle = '#111';
     ctx.stroke();
     ctx.fillStyle = '#111';
-    ctx.font = `800 ${10 * scale}px ${UI_FONT}`;
+    ctx.font = `800 ${10 * scale}px ${skin.font}`;
     ctx.textAlign = 'center';
     ctx.fillText(p.badge, bx, by + 0.5);
   }

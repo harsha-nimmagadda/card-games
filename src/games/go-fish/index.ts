@@ -1,8 +1,8 @@
 import { h } from '../../ui/dom';
 import { segmented } from '../../ui/widgets';
+import { lazyUI } from '../lazyUI';
 import type { GameDef } from '../types';
 import { DEFAULT_SETTINGS, engine, parseSettings, type GFAction, type GFSettings, type GFState, type GFView } from './engine';
-import { createUI } from './ui';
 
 /** Home-card icon: a fish over two cards. viewBox 0 0 100 100. */
 const icon = `
@@ -53,7 +53,7 @@ const game: GameDef<GFState, GFAction, GFView, GFSettings> = {
     },
   },
   engine,
-  createUI,
+  createUI: lazyUI(() => import('./ui').then((m) => m.createUI)),
 };
 
 export default game;

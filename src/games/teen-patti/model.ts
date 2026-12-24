@@ -402,6 +402,7 @@ export function summary(v: TPView): ViewSummary {
       scores,
       status,
       outcome: null,
+      quiet: true,
     };
   }
   return {

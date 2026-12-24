@@ -28,6 +28,8 @@ export interface Outcome {
   winners: Seat[];
   /** One line shown under the result title, e.g. "Blue wins 9 boxes to 7". */
   text?: string;
+  /** Replaces the shell's result title, e.g. "You gave up". Needed when nobody wins but it is not a draw. */
+  title?: string;
 }
 
 /** Cheap facts about a view that the shell needs (turn indicator, player strip, results, bots). */
@@ -40,6 +42,18 @@ export interface ViewSummary {
   status?: string;
   /** Non-null once the match is over. */
   outcome: Outcome | null;
+  /** True when acting is only housekeeping (e.g. "Next round"), so the shell skips its "Your turn!" alert. */
+  quiet?: boolean;
+  /**
+   * Whose turn it really is, for games where others may also act out of turn (call a bluff, catch a missed call).
+   * Only this seat gets the "Your turn!" alert and the online turn limit. Omit when every seat in toAct has a turn.
+   */
+  turnSeat?: Seat;
+  /**
+   * Hidden-info pass & play: when the turn passes to another person on this device, keep showing the current
+   * player's own view (input off) for this long before the "pass the device" screen, so they see their result.
+   */
+  lingerMs?: number;
 }
 
 /** Deterministic random source (see src/games/rng.ts). */
@@ -130,5 +144,22 @@ export interface GameDef<S = any, A = any, V = any, St = any> {
   icon: string;
   settings: SettingsDef<St>;
   engine: GameEngine<S, A, V, St>;
-  createUI(ctx: UICtx<A, St>): GameUI<V>;
+  /** Wrap in lazyUI() (src/games/lazyUI.ts) so the game's code and art load only when it is opened. */
+  createUI: ((ctx: UICtx<A, St>) => GameUI<V>) & { preload?: () => void };
+  /**
+   * Optional title art for the game page (replaces the small icon): a hero panel in the game's own style.
+   * Theme: import the game's own stylesheet from its index.ts and scope every rule under html[data-game="<id>"]
+   * (see src/shell/theme.ts); the shell sets that attribute on the game page, lobby and match screens.
+   */
+  renderHero?(): HTMLElement;
+  /** Optional custom results panel shown in the results dialog (match stats, chip graph, score card...). */
+  renderResults?(ctx: ResultsCtx<V>): HTMLElement;
+}
+
+export interface ResultsCtx<V> {
+  /** Final view: omniscient for local games, the guest's own view online. */
+  view: V;
+  outcome: Outcome;
+  players: PlayerInfo[];
+  localSeats: Seat[];
 }

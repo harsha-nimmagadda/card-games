@@ -850,7 +850,7 @@ export function summary(v: IRView): ViewSummary {
 
   if (v.phase === 'dealOver') {
     const toAct = v.eliminated.map((e, i) => (e ? -1 : i)).filter((i) => i >= 0);
-    return { toAct, scores, status: status ?? `Deal ${v.deal} complete`, outcome: null };
+    return { toAct, scores, status: status ?? `Deal ${v.deal} complete`, outcome: null, quiet: true };
   }
 
   return { toAct: [v.turn], scores, status, outcome: null };

@@ -1,5 +1,6 @@
 import { h } from '../../ui/dom';
 import { segmented, toggle } from '../../ui/widgets';
+import { lazyUI } from '../lazyUI';
 import type { GameDef } from '../types';
 import {
   DEFAULT_SETTINGS,
@@ -10,7 +11,6 @@ import {
   type BJState,
   type BJView,
 } from './engine';
-import { createUI } from './ui';
 
 /** Home-card icon: Ace + King (21) with a gold chip. viewBox 0 0 100 100. */
 const icon = `
@@ -106,7 +106,7 @@ const game: GameDef<BJState, BJAction, BJView, BJSettings> = {
     },
   },
   engine,
-  createUI,
+  createUI: lazyUI(() => import('./ui').then((m) => m.createUI)),
 };
 
 export default game;

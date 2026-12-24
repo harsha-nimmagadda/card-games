@@ -1,5 +1,6 @@
 import { h } from '../../ui/dom';
 import { segmented, toggle } from '../../ui/widgets';
+import { lazyUI } from '../lazyUI';
 import type { GameDef } from '../types';
 import {
   DEFAULT_SETTINGS,
@@ -10,7 +11,6 @@ import {
   type SpadesState,
   type SpadesView,
 } from './engine';
-import { createUI } from './ui';
 
 /** Home-card icon: Ace of Spades over a partner card with gold accent. viewBox 0 0 100 100. */
 const icon = `
@@ -73,7 +73,7 @@ const game: GameDef<SpadesState, SpadesAction, SpadesView, SpadesSettings> = {
     },
   },
   engine,
-  createUI,
+  createUI: lazyUI(() => import('./ui').then((m) => m.createUI)),
 };
 
 export default game;

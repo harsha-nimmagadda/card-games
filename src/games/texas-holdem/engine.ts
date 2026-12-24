@@ -888,7 +888,7 @@ export function summary(v: THView): ViewSummary {
     return { toAct: [], scores, status: v.status, outcome: { winners, text } };
   }
   if (v.phase === 'handOver') {
-    return { toAct: v.names.map((_, i) => i), scores, status: v.status, outcome: null };
+    return { toAct: v.names.map((_, i) => i), scores, status: v.status, outcome: null, quiet: true };
   }
   return { toAct: v.turn >= 0 ? [v.turn] : [], scores, status: v.status, outcome: null };
 }

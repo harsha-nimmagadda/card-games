@@ -538,7 +538,7 @@ export function summary(v: SpadesView): ViewSummary {
 
   if (v.phase !== 'over') {
     const toAct = v.phase === 'bid' || v.phase === 'play' ? [v.turn] : v.phase === 'handOver' ? [0, 1, 2, 3] : [];
-    return { toAct, scores, status, outcome: null };
+    return { toAct, scores, status, outcome: null, quiet: v.phase === 'handOver' };
   }
 
   const [s0, s1] = v.teamScores;

@@ -14,12 +14,14 @@ export interface Prefs {
   settings: Record<string, unknown>;
   /** Last local seat setup per game id. */
   seats: Record<string, LocalSeatPref[]>;
+  /** Hosting online: a bot plays for someone who has not moved for TURN_LIMIT_S. */
+  turnLimit: boolean;
 }
 
 const KEY = 'cg.prefs.v1';
 
 export function loadPrefs(): Prefs {
-  const d: Prefs = { name: '', settings: {}, seats: {} };
+  const d: Prefs = { name: '', settings: {}, seats: {}, turnLimit: true };
   try {
     const raw = readStore(KEY);
     if (!raw) return d;
@@ -28,6 +30,7 @@ export function loadPrefs(): Prefs {
       name: typeof p.name === 'string' ? p.name.slice(0, 20) : '',
       settings: p.settings && typeof p.settings === 'object' ? p.settings : {},
       seats: p.seats && typeof p.seats === 'object' ? p.seats : {},
+      turnLimit: p.turnLimit !== false,
     };
   } catch {
     return d;

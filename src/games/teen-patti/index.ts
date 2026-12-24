@@ -1,5 +1,6 @@
 import { h } from '../../ui/dom';
 import { segmented, toggle } from '../../ui/widgets';
+import { lazyUI } from '../lazyUI';
 import type { GameDef } from '../types';
 import {
   DEFAULT_SETTINGS,
@@ -12,7 +13,6 @@ import {
   type TPState,
   type TPView,
 } from './engine';
-import { createUI } from './ui';
 
 /** Home-card icon: three fanned Ace cards with a gold chip accent. viewBox 0 0 100 100. */
 const icon = `
@@ -106,7 +106,7 @@ const game: GameDef<TPState, TPAction, TPView, TPSettings> = {
     },
   },
   engine,
-  createUI,
+  createUI: lazyUI(() => import('./ui').then((m) => m.createUI)),
 };
 
 export default game;

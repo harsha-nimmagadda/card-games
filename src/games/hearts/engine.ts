@@ -589,6 +589,7 @@ export function summary(v: HeartsView): ViewSummary {
       scores,
       status,
       outcome: null,
+      quiet: true,
     };
   }
 
@@ -598,6 +599,7 @@ export function summary(v: HeartsView): ViewSummary {
     const handsEmpty = v.hands.every((h) => (typeof h === 'number' ? h === 0 : h.length === 0));
     return {
       toAct: handsEmpty ? [] : [v.turn],
+      lingerMs: 1200, // the finished trick
       scores,
       status: `${winner} won the trick${pts > 0 ? ` (+${pts} pts)` : ''}`,
       outcome: null,

@@ -802,7 +802,7 @@ export function summary(v: BJView): ViewSummary {
   const scores = v.seats.map((s) => s.chips);
   const roundTag = v.maxRounds === 'broke' ? `Round ${v.round}` : `Round ${v.round}/${v.maxRounds}`;
   const status = v.last ? `${roundTag} · ${v.last}` : roundTag;
-  if (v.phase !== 'over') return { toAct: v.toAct, scores, status, outcome: null };
+  if (v.phase !== 'over') return { toAct: v.toAct, scores, status, outcome: null, quiet: v.phase === 'roundOver' };
 
   if (v.seats.length === 1) {
     const chips = v.seats[0]!.chips;
@@ -814,6 +814,7 @@ export function summary(v: BJView): ViewSummary {
       status,
       outcome: {
         winners: net > 0 ? [0] : [],
+        title: net > 0 ? 'You beat the house!' : net === 0 ? 'You broke even' : chips > 0 ? 'The house wins' : 'Out of chips',
         text: `Finished with ${chips} chips (${sign})`,
       },
     };
@@ -821,7 +822,7 @@ export function summary(v: BJView): ViewSummary {
 
   const best = Math.max(...scores);
   if (best <= 0) {
-    return { toAct: [], scores, status, outcome: { winners: [], text: 'Everyone ran out of chips' } };
+    return { toAct: [], scores, status, outcome: { winners: [], title: 'The house wins', text: 'Everyone ran out of chips' } };
   }
   const winners = scores.map((c, i) => (c === best ? i : -1)).filter((i) => i >= 0);
   return {
