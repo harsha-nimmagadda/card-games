@@ -8,6 +8,7 @@ export default defineConfig({
   plugins: [swPlugin()],
   test: {
     environment: 'node',
+    setupFiles: ['./tests/setup.ts'],
     include: ['tests/**/*.test.ts'],
   },
 });
