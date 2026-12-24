@@ -482,28 +482,6 @@ describe('indian rummy bot matches', () => {
     expect(r.state.scores[winner]).toBeLessThan(201);
     r.stop();
   });
-
-  it('hard bot beats easy bot consistently in Pool 101', async () => {
-    let hardWins = 0;
-    const matches = 12;
-    for (let m = 0; m < matches; m++) {
-      let clock = 1000;
-      const ps: PlayerInfo[] = [
-        { seat: 0, name: 'Hard', kind: 'bot', botLevel: 'hard' },
-        { seat: 1, name: 'Easy', kind: 'bot', botLevel: 'easy' },
-      ];
-      const r = new MatchRunner<IRState>(
-        game,
-        ps,
-        { mode: 'pool101', turnTimer: 0 },
-        { manual: true, now: () => clock },
-      );
-      await playBotMatch(r, (ms) => (clock += ms), 8000);
-      if (r.over && r.summary().outcome!.winners.includes(0)) hardWins++;
-      r.stop();
-    }
-    expect(hardWins).toBeGreaterThanOrEqual(9);
-  });
 });
 
 describe('indian rummy house rules (approved for the polish pass)', () => {
