@@ -172,6 +172,8 @@ html[data-game="indian-rummy"] .ir-fact span { font: 500 .88rem/1.05 var(--ir-di
 html[data-game="indian-rummy"] .ir-fact b { font: 700 1.25rem/1.2 var(--ir-display); color: var(--ir-red); }
 html[data-game="indian-rummy"] .ir-fact small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+@media (orientation: portrait) and (max-width: 520px) { html[data-game="indian-rummy"] .turn-warn { top: 31px; } }
+
 /* ---- phone on its side ---- */
 @media (orientation: landscape) and (max-height: 520px) {
   html[data-game="indian-rummy"] .match { grid-template-columns: minmax(0, 1fr); }
@@ -182,7 +184,7 @@ html[data-game="indian-rummy"] .ir-fact small { overflow: hidden; text-overflow:
   html[data-game="indian-rummy"] .card-bar-row .btn { max-width: none; min-height: 38px; flex: 1 1 0; }
   html[data-game="indian-rummy"] .card-bar-row .btn.danger { flex-grow: 1; }
   html[data-game="indian-rummy"] .card-bar-row .btn:only-child { flex: none; min-height: 60px; margin: auto 0; white-space: normal; }
-  html[data-game="indian-rummy"] .turn-warn { top: 42%; left: calc(72% - 40px); }
+  html[data-game="indian-rummy"] .turn-warn { top: 47%; left: calc(72% - 40px); }
   html[data-game="indian-rummy"] .turn-banner { top: 45%; left: calc(72% - 40px); font-size: 1.6rem; }
   html[data-game="indian-rummy"] .gamepage-body { padding-left: max(16px, calc(50% - 344px)); padding-right: max(16px, calc(50% - 344px)); }
   html[data-game="indian-rummy"] .ir-hero { max-width: 380px; margin: 0 auto; }

@@ -142,7 +142,8 @@ Approved rule decisions, to be done in each game's own pass:
   hands are face up and the board is dealt street by street (`runout`, driven by `tick`; skipped when all seats are bots).
 - `stats` (chip history, biggest pot, best hand shown) is only in the view when the match is over.
 - Hard bot: samples likely hands from public actions, scores fold/call/raise sizes in chips. About 67% against Normal, 88% against Easy
-  (was 47%). Strength tests are seeded (`duel`), so they cannot fail at random.
+  (was 47%). Strength tests (`tests/texas-holdem-bots.test.ts`) are seeded, so they cannot fail at random.
+- Tests: `tests/setup.ts` gives every test the same `Math.random` sequence, so bot-match tests cannot fail by chance and block a deploy.
 
 ### Indian Rummy
 

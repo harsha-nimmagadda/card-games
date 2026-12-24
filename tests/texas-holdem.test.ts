@@ -505,27 +505,4 @@ describe('texas holdem bots & MatchRunner', () => {
     expect(a).not.toBeNull();
     expect(dt).toBeLessThan(50);
   });
-
-  /** Share of seeded 30-hand matches won by the first level, seats swapped every match. */
-  const duel = (a: BotLevel, b: BotLevel, matches: number): number => {
-    let won = 0;
-    for (let g = 0; g < matches; g++) {
-      const hero = g % 2;
-      const st: THSettings = { startingStack: 1000, bigBlind: 20, doubleBlinds: true, matchLength: '30hands', turnTimer: 0 };
-      const rng = makeRng(g * 31 + 5);
-      let s = init(players(2, 'normal'), st, 7919 * (g >> 1) + 1, 0);
-      while (s.phase !== 'over') {
-        const seat = s.phase === 'handOver' ? 0 : s.turn;
-        s = apply(s, seat, game.engine.bot(s, seat, seat === hero ? a : b, rng, 0)!, 0)!;
-      }
-      if (s.stacks[hero]! > s.stacks[1 - hero]!) won++;
-    }
-    return won / matches;
-  };
-
-  it('each bot level is clearly stronger than the one below', () => {
-    expect(duel('hard', 'normal', 160)).toBeGreaterThan(0.57);
-    expect(duel('hard', 'easy', 100)).toBeGreaterThan(0.72);
-    expect(duel('normal', 'easy', 100)).toBeGreaterThan(0.65);
-  });
 });
