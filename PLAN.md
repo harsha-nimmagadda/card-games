@@ -111,7 +111,8 @@ start and results screens), ready to split out later. Claude only, one game at a
 - **Blackjack "Salon 21": done** (24 Dec 2026). Notes under "Blackjack" below.
 - **Least Count "Light Hand": done** (24 Dec 2026). Notes under "Least Count" below.
 - **Hearts "Thorn Queen": done** (24 Dec 2026). Notes under "Hearts" below.
-- **Next: Spades**, then Bluff, Crazy Eights, Go Fish, Solitaire.
+- **Spades "Late Set": done** (24 Dec 2026). Notes under "Spades" below.
+- **Next: Bluff**, then Crazy Eights, Go Fish, Solitaire.
 
 Approved rule decisions, to be done in each game's own pass:
 - Teen Patti: a seen player may not demand a Show against a blind player (done).
@@ -199,6 +200,19 @@ Approved rule decisions, to be done in each game's own pass:
   deals with fast bit masks, and also tries shooting the moon. Wins about 80% against three Normals (was 31%, an even share is 25%).
   Easy now plays sensibly half the time; Normal wins 81% against three Easy. Tests: `tests/hearts-bots.test.ts`.
 - The trick layout, passing slots and name plates are a good start for Spades (copy, no imports).
+
+### Spades
+
+- Navy theme, cream sleeve on the canvas with a record under the trick; the record's label turns orange once spades are open.
+- Our side is always orange with stripes, theirs navy with dots, seen from whoever is looking. The two boards show tricks against bid
+  as the largest thing on screen, plus ten bag boxes with a warning from the 7th.
+- `contractOf` in the engine tells how a bid stands (open, made, set, none); tricks of a Nil bidder never count for it. `whyNot` as in Hearts.
+- Bids are chosen on a number grid in the trick's place and confirmed with the button (digits, arrows and Enter also work).
+- `TRICK_DONE_MS` 1.5 s, `HAND_OVER_MS` 11 s, `stats` only in the view when the match is over.
+- Sounds: each trick we take adds a player to the groove; a ruff gets a cymbal; bid made = final chord, missed = needle drop.
+- Hard bot: deals the unseen cards at random and plays every legal card out over 80 deals (160 for the bid and Nil), about 1 to 3 ms a
+  move. Wins 92% against a pair of Normals (was 55%). Normal now ducks once the bid is made; Easy bids roughly right and plays a random
+  card about one time in five, so Normal wins 77% against it (was 98%). Tests: `tests/spades-bots.test.ts`.
 
 ### Indian Rummy
 

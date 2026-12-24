@@ -8,8 +8,8 @@ import type { GameEngine, PlayerInfo, Seat, ViewSummary } from '../types';
 import { bool, isInt, isObj } from '../util';
 import { botMove } from './bot';
 
-export const TRICK_DONE_MS = 1200;
-export const HAND_OVER_MS = 6000;
+export const TRICK_DONE_MS = 1500;
+export const HAND_OVER_MS = 11000;
 export const LOSE_FLOOR = -200;
 
 export type SpadesPhase = 'bid' | 'play' | 'trickDone' | 'handOver' | 'over';
@@ -65,7 +65,21 @@ export interface TeamHandBreakdown {
   nils: NilResult[];
 }
 
+/** Facts for the results screen, by team. */
+export interface SpadesStats {
+  /** Team scores at the start and after every hand. */
+  history: [number, number][];
+  /** Hands with a contract that was kept, and all hands with one. */
+  made: [number, number];
+  bid: [number, number];
+  nilsMade: [number, number];
+  nils: [number, number];
+  /** Extra tricks over the whole match. */
+  bags: [number, number];
+}
+
 export interface SpadesState {
+  stats: SpadesStats;
   names: string[];
   settings: SpadesSettings;
   phase: SpadesPhase;
@@ -118,6 +132,8 @@ export interface SpadesView {
   moves: number;
   timerMs: number;
   lastEvent: string | null;
+  /** Only once the match is over. */
+  stats: SpadesStats | null;
 }
 
 export const teamOf = (seat: Seat): 0 | 1 => (seat % 2 === 0 ? 0 : 1);
@@ -156,6 +172,25 @@ export function legalCards(hand: readonly Card[], trick: readonly TrickCard[], s
   return follow.length > 0 ? follow : hand.slice();
 }
 
+const SUIT_WORD: Record<Suit, string> = { S: 'spades', H: 'hearts', D: 'diamonds', C: 'clubs' };
+
+/** Why a card may not be played now, in words for the player. Null if it may. */
+export function whyNot(hand: readonly Card[], card: Card, trick: readonly TrickCard[], spadesBroken: boolean): string | null {
+  if (legalCards(hand, trick, spadesBroken).includes(card)) return null;
+  if (trick.length === 0) return 'Spades can only be led once one has been played';
+  return `You still have ${SUIT_WORD[suitOf(trick[0]!.card)!]}, so you must play one`;
+}
+
+/** How a team stands in the hand being played: tricks that count for its bid, and whether the bid is settled. */
+export function contractOf(v: Pick<SpadesView, 'bids' | 'tricksWon'>, team: 0 | 1): { bid: number; won: number; state: 'open' | 'made' | 'set' | 'none' } {
+  const seats = [team, team + 2];
+  const bidders = seats.filter((s) => (v.bids[s] ?? 0) > 0);
+  const bid = bidders.reduce((a, s) => a + v.bids[s]!, 0);
+  const won = bidders.reduce((a, s) => a + v.tricksWon[s]!, 0);
+  const left = 13 - v.tricksWon.reduce((a, b) => a + b, 0);
+  return { bid, won, state: bid === 0 ? 'none' : won >= bid ? 'made' : won + left < bid ? 'set' : 'open' };
+}
+
 function dealHand(seed: number, dealer: Seat): { hands: Card[][]; rng: number } {
   const rng = makeRng(seed);
   const deck = shuffledDeck(rng);
@@ -173,6 +208,7 @@ export function init(players: PlayerInfo[], settings: SpadesSettings, seed: numb
   const dealer = rng.int(4);
   const dealt = dealHand(rng.state(), dealer);
   return {
+    stats: { history: [[0, 0]], made: [0, 0], bid: [0, 0], nilsMade: [0, 0], nils: [0, 0], bags: [0, 0] },
     names: players.map((p) => p.name),
     settings: st,
     phase: 'bid',
@@ -304,7 +340,7 @@ export function apply(s: SpadesState, seat: Seat, a: SpadesAction, now = 0): Spa
       turn: allBid ? (s.dealer + 1) % 4 : nextTurn,
       phaseAt: now,
       moves: s.moves + 1,
-      lastEvent: `${s.names[seat]} bid ${a.n === 0 ? 'Nil' : a.n}`,
+      lastEvent: `${s.names[seat]} bids ${a.n === 0 ? 'Nil' : a.n}`,
     };
   }
 
@@ -359,7 +395,7 @@ export function apply(s: SpadesState, seat: Seat, a: SpadesAction, now = 0): Spa
       turn: winner,
       phaseAt: now,
       moves: s.moves + 1,
-      lastEvent: `${s.names[winner]} wins the trick`,
+      lastEvent: `${s.names[winner]} takes the trick`,
     };
   }
 
@@ -377,8 +413,18 @@ export function tick(s: SpadesState, now: number): SpadesState | null {
     if (totalTricks === 13) {
       const t0 = scoreTeam(0, s.bids, s.tricksWon, s.teamScores[0], s.teamBags[0], s.settings.bagsPenalty);
       const t1 = scoreTeam(1, s.bids, s.tricksWon, s.teamScores[1], s.teamBags[1], s.settings.bagsPenalty);
+      const add = (old: [number, number], f: (t: TeamHandBreakdown) => number): [number, number] => [old[0] + f(t0), old[1] + f(t1)];
+      const st = s.stats;
       return {
         ...s,
+        stats: {
+          history: [...st.history, [t0.scoreAfter, t1.scoreAfter]],
+          made: add(st.made, (t) => (t.contract > 0 && t.tricks >= t.contract ? 1 : 0)),
+          bid: add(st.bid, (t) => (t.contract > 0 ? 1 : 0)),
+          nilsMade: add(st.nilsMade, (t) => t.nils.filter((n) => n.made).length),
+          nils: add(st.nils, (t) => t.nils.length),
+          bags: add(st.bags, (t) => t.overtricks + t.failedNilTricks),
+        },
         phase: 'handOver',
         trick: [],
         trickWinner: null,
@@ -387,7 +433,7 @@ export function tick(s: SpadesState, now: number): SpadesState | null {
         handBreakdown: [t0, t1],
         phaseAt: now,
         moves: s.moves + 1,
-        lastEvent: `Hand ${s.handNumber} complete`,
+        lastEvent: `Hand ${s.handNumber} is over`,
       };
     }
     return {
@@ -435,6 +481,7 @@ export function view(s: SpadesState, seat: Seat | null): SpadesView {
     moves: s.moves,
     timerMs: s.phase === 'trickDone' ? TRICK_DONE_MS : s.phase === 'handOver' ? HAND_OVER_MS : 0,
     lastEvent: s.lastEvent,
+    stats: s.phase === 'over' ? s.stats : null,
   };
 }
 
@@ -519,41 +566,44 @@ export function parseView(x: unknown): SpadesView | null {
   if (!isInt(moves, 0, 1e7) || !isInt(timerMs, 0, 60000)) return null;
   if (lastEvent !== null && (typeof lastEvent !== 'string' || lastEvent.length > 160)) return null;
 
+  const st = x.stats;
+  if (st !== null) {
+    const pair = (p: unknown, lo: number, hi: number): boolean => Array.isArray(p) && p.length === 2 && p.every((n) => isInt(n, lo, hi));
+    if (!isObj(st) || !Array.isArray(st.history) || st.history.length > 1001 || !st.history.every((r) => pair(r, -10000, 10000))) return null;
+    if (![st.made, st.bid, st.nilsMade, st.nils, st.bags].every((p) => pair(p, 0, 13000))) return null;
+  }
+
   return x as unknown as SpadesView;
 }
 
 export function summary(v: SpadesView): ViewSummary {
   const scores = [v.teamScores[0], v.teamScores[1], v.teamScores[0], v.teamScores[1]];
-  const status =
-    v.lastEvent ??
-    (v.phase === 'bid'
-      ? `Bidding · ${v.names[v.turn]}'s bid`
-      : v.phase === 'play'
-        ? `${v.names[v.turn]}'s turn`
-        : v.phase === 'trickDone'
-          ? `${v.names[v.trickWinner ?? 0]} wins the trick`
-          : v.phase === 'handOver'
-            ? `Hand ${v.handNumber} complete`
-            : 'Match over');
+  const status = v.phase === 'over' ? 'Final score' : (v.lastEvent ?? (v.phase === 'bid' ? `${v.names[v.turn]} bids first` : `${v.names[v.turn]} leads`));
 
   if (v.phase !== 'over') {
     const toAct = v.phase === 'bid' || v.phase === 'play' ? [v.turn] : v.phase === 'handOver' ? [0, 1, 2, 3] : [];
-    return { toAct, scores, status, outcome: null, quiet: v.phase === 'handOver' };
+    return { toAct, scores, status, outcome: null, quiet: v.phase === 'handOver', lingerMs: v.phase === 'play' && v.trick.length > 0 ? 700 : v.phase === 'bid' && v.bids.some((b) => b !== null) ? 500 : undefined };
   }
 
   const [s0, s1] = v.teamScores;
   const winners = s0 > s1 ? [0, 2] : s1 > s0 ? [1, 3] : [];
-  const winNames = winners.map((s) => v.names[s]).join(' & ');
-  const text =
-    winners.length > 0
-      ? `${winNames} win ${Math.max(s0, s1)} to ${Math.min(s0, s1)}`
-      : `Tie at ${s0}`;
+  const target = v.settings.target;
+  const score = `${Math.max(s0, s1)} to ${Math.min(s0, s1)}`;
+  const fell = ([0, 1] as const).find((t) => v.teamScores[t] <= LOSE_FLOOR);
+  const text = !winners.length
+    ? `Both sides have ${s0}`
+    : Math.max(s0, s1) < target && fell !== undefined
+      ? `${v.names[fell]} & ${v.names[fell + 2]} fell to ${LOSE_FLOOR}: ${score}`.replace(/-/g, '−')
+      : Math.min(s0, s1) >= target
+        ? `Both sides passed ${target}: ${score}`
+        : `First to ${target}: ${score}`.replace(/-/g, '−');
+  const title = winners.length ? `${winners.map((s) => v.names[s]).join(' & ')} win` : undefined;
 
   return {
     toAct: [],
     scores,
     status,
-    outcome: { winners, text },
+    outcome: { winners, text, title },
   };
 }
 

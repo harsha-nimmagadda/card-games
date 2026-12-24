@@ -12,6 +12,8 @@ import {
   TRICK_DONE_MS,
   trickWinner,
   view,
+  whyNot,
+  contractOf,
   type SpadesState,
 } from '../src/games/spades/engine';
 import type { BotLevel, PlayerInfo } from '../src/games/types';
@@ -328,16 +330,39 @@ describe('spades engine', () => {
     runner.stop();
   });
 
-  it('hard team beats easy team most of the time', async () => {
-    let hardWins = 0;
-    const games = 20;
-    for (let g = 0; g < games; g++) {
-      const { runner } = await playManual(['hard', 'easy', 'hard', 'easy'], { target: 300 }, 30);
-      expect(runner.over).toBe(true);
-      const winners = runner.summary().outcome!.winners;
-      if (winners.includes(0)) hardWins++;
-      runner.stop();
-    }
-    expect(hardWins).toBeGreaterThanOrEqual(14);
+  it('says why a card may not be played', () => {
+    expect(whyNot(['AS', '4D'], 'AS', [], false)).toMatch(/only be led/);
+    expect(whyNot(['AS', '4D'], 'AS', [], true)).toBeNull();
+    expect(whyNot(['AS', '4D'], 'AS', [{ seat: 1, card: '9D' }], true)).toMatch(/still have diamonds/);
+    expect(whyNot(['AS', '4C'], 'AS', [{ seat: 1, card: '9D' }], false)).toBeNull();
+  });
+
+  it('tells how a contract stands, without the tricks of a nil bidder', () => {
+    expect(contractOf({ bids: [3, 4, 2, 0], tricksWon: [3, 1, 2, 1] }, 0)).toEqual({ bid: 5, won: 5, state: 'made' });
+    expect(contractOf({ bids: [3, 4, 2, 0], tricksWon: [3, 1, 2, 1] }, 1)).toEqual({ bid: 4, won: 1, state: 'open' });
+    expect(contractOf({ bids: [3, 4, 2, 0], tricksWon: [6, 1, 3, 1] }, 1)).toEqual({ bid: 4, won: 1, state: 'set' });
+    expect(contractOf({ bids: [0, 4, 0, 3], tricksWon: [0, 0, 0, 0] }, 0).state).toBe('none');
+  });
+
+  it('collects match facts and shows them only at the end', () => {
+    const base = init(makePlayers(), DEFAULT_SETTINGS, 3, 0);
+    let s: SpadesState = { ...base, phase: 'trickDone', phaseAt: 0, bids: [0, 4, 5, 4], tricksWon: [0, 3, 6, 4], teamScores: [430, 100], trickWinner: 2 };
+    s = tick(s, TRICK_DONE_MS)!;
+    expect(view(s, 0).stats).toBeNull();
+    s = apply(s, 0, { t: 'next' }, 0)!;
+    const v = view(s, 0);
+    expect(v.phase).toBe('over');
+    expect(v.stats).toEqual({ history: [[0, 0], [581, 20]], made: [1, 0], bid: [1, 1], nilsMade: [1, 0], nils: [1, 0], bags: [1, 0] });
+    expect(parseView(JSON.parse(JSON.stringify(v)))).toEqual(v);
+    expect(parseView({ ...v, stats: { ...v.stats, nils: [1] } })).toBeNull();
+  });
+
+  it('says who won and why the match ended', () => {
+    const v = { ...view(init(makePlayers(), DEFAULT_SETTINGS, 3, 0), null), phase: 'over' as const };
+    const out = (teamScores: [number, number]) => summary({ ...v, teamScores }).outcome!;
+    expect(out([510, 372])).toMatchObject({ winners: [0, 2], title: `${v.names[0]} & ${v.names[2]} win`, text: 'First to 500: 510 to 372' });
+    expect(out([506, 523]).text).toBe('Both sides passed 500: 523 to 506');
+    expect(out([-210, 80]).text).toMatch(/fell to −200: 80 to −210$/);
+    expect(out([520, 520])).toMatchObject({ winners: [], title: undefined });
   });
 });

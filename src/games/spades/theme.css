@@ -1,0 +1,108 @@
+/* Spades "Late Set": a jazz record sleeve in navy and orange. Everything scoped to this game. */
+html[data-game="spades"] {
+  --bg: #16324f;
+  --bg-2: #122a43;
+  --panel: #1d3d5e;
+  --panel-2: #23486d;
+  --input-bg: #0e2236;
+  --border: #9db4cc;
+  --border-soft: rgba(157, 180, 204, .16);
+  --text: #f4ecd8;
+  --dim: #b9c8d8;
+  --accent: #ffb35c;
+  --accent-ink: #1c1c22;
+  --danger: #ffb0a3;
+  --warn: #ffb35c;
+  --ls-title: 'Staatliches', 'Oswald', Impact, sans-serif;
+  --font: 'Cabin', 'Segoe UI', system-ui, sans-serif;
+  --font-display: 'Staatliches', Impact, sans-serif;
+  --radius: 0px;
+  background-color: #16324f;
+}
+html[data-game="spades"] body {
+  background: #16324f;
+}
+html[data-game="spades"] :is(.modal-title, .mbar-title h2) { font-family: var(--ls-title); font-weight: 400; letter-spacing: 0; color: #ffb35c; }
+html[data-game="spades"] .mbar-title h2 { font-size: 1.3rem; line-height: 1.15; }
+html[data-game="spades"] .modal-title { font-size: 1.7rem; }
+html[data-game="spades"] .mbar-status.my-turn { color: var(--accent); }
+
+html[data-game="spades"] :is(.btn, .icon-btn, .modal-close) { background: var(--panel-2); border: 1.5px solid rgba(157, 180, 204, .28); border-radius: 0; box-shadow: none; }
+html[data-game="spades"] .btn { font-weight: 600; }
+html[data-game="spades"] :is(.btn, .icon-btn):hover:not(:disabled) { border-color: var(--accent); background: #2d5a86; }
+html[data-game="spades"] .btn.primary { background: #f08a24; border-color: #f08a24; color: var(--accent-ink); font-weight: 700; }
+html[data-game="spades"] .btn.primary:hover:not(:disabled) { background: #ffb35c; }
+html[data-game="spades"] .btn.danger { color: var(--danger); border-color: rgba(255, 154, 138, .6); }
+html[data-game="spades"] .modal { background: #16324f; border: 2px solid #f4ecd8; border-radius: 0; box-shadow: 0 24px 60px rgba(0, 0, 0, .5); }
+html[data-game="spades"] :is(.name-input, .code-input, .seat-name, .seat-kind, .tiny-select, .chat-input) { border-color: rgba(157, 180, 204, .35); border-radius: 0; }
+html[data-game="spades"] .seg { border-color: rgba(157, 180, 204, .26); border-radius: 0; }
+html[data-game="spades"] .seg.on { background: rgba(240, 138, 36, .15); border-color: var(--accent); color: #ffd09a; }
+html[data-game="spades"] .switch { border-color: rgba(157, 180, 204, .4); }
+html[data-game="spades"] .tag.ok { background: rgba(31, 115, 112, .5); color: #b8ecd9; }
+html[data-game="spades"] :is(.toast, .chat.in-game) { background: #122a43; }
+
+/* The seats already show every name, chip count and turn. */
+html[data-game="spades"] .match .strip { display: none; }
+html[data-game="spades"] .turn-banner {
+  border: 0; background: #1c1c22; color: #ffb35c; border-radius: 0; font-family: var(--ls-title); font-weight: 400; font-size: clamp(2rem, 9vw, 3rem); padding: 2px 24px; box-shadow: 8px 8px 0 #f08a24;
+}
+html[data-game="spades"] .curtain { background: radial-gradient(circle, #f08a24 0 60px, #1c1c22 61px 190px, #16324f 191px); }
+html[data-game="spades"] .curtain-card { background: #122a43; border: 3px solid #f4ecd8; border-radius: 0; }
+
+/* ---- action bar ---- */
+html[data-game="spades"] .card-bar { background: #0e2236; }
+html[data-game="spades"] .card-bar .btn { min-height: 48px; min-width: 0; padding: 4px 8px; font-size: 1.05rem; }
+@media not all and (orientation: landscape) and (max-height: 520px) {
+  /* Fixed height: the table must not jump when the buttons come and go. */
+  html[data-game="spades"] .card-bar { height: calc(68px + env(safe-area-inset-bottom)); justify-content: center; }
+  html[data-game="spades"] .card-bar-row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); width: 100%; max-width: 480px; margin: 0 auto; gap: 8px; }
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  html[data-game="spades"] .match { grid-template-columns: minmax(0, 1fr); }
+  html[data-game="spades"] .turn-banner { left: calc(50% - 72px); font-size: 1.9rem; }
+  html[data-game="spades"] :is(.card-bar, .card-bar.many) { width: 144px; }
+  html[data-game="spades"] .card-bar-row { display: flex !important; }
+}
+
+/* ---- tips ---- */
+html[data-game="spades"] .ls-tips {
+  position: absolute; top: 0; right: 4px; width: 26px; height: 26px; border-radius: 50%;
+  border: 1.5px solid #f4ecd8; background: #0e2236; color: var(--accent); font-weight: 700; font-size: 15px; line-height: 1; padding: 0;
+}
+html[data-game="spades"] .ls-tips::after { content: ''; position: absolute; inset: -9px; }
+html[data-game="spades"] .coach {
+  position: absolute; z-index: 4; left: 14px; right: 14px; bottom: 14px; margin: 0 auto; max-width: 410px; padding: 14px 18px;
+  background: #122a43; border: 2px solid #f4ecd8; border-radius: 0;
+}
+html[data-game="spades"] .coach-step { margin: 0; font: 400 1.45rem/1.15 var(--ls-title); color: #ffb35c; }
+html[data-game="spades"] .coach-text { margin: 6px 0 12px; line-height: 1.4; }
+html[data-game="spades"] .coach-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+html[data-game="spades"] .coach-dots { color: var(--accent); font-size: .8rem; }
+
+html[data-game="spades"] .menu { max-width: none; }
+
+/* ---- title art ---- */
+html[data-game="spades"] .ls-hero { width: 100%; max-width: 460px; margin: 0 auto; }
+html[data-game="spades"] .ls-hero svg { display: block; width: 100%; height: auto; }
+html[data-game="spades"] .ls-hero .title { font-family: var(--ls-title); }
+html[data-game="spades"] .ls-hero .small { font-family: var(--font); font-weight: 700; }
+html[data-game="spades"] .ls-hero .disc { animation: ls-out 1.1s cubic-bezier(.2, .8, .3, 1) 1; }
+@keyframes ls-out { from { transform: translateX(-110px) rotate(-200deg); } to { transform: none; } }
+@media (orientation: landscape) and (max-height: 520px) { html[data-game="spades"] .ls-hero { max-width: 320px; } }
+@media (prefers-reduced-motion: reduce) { html[data-game="spades"] .ls-hero .disc { animation: none; } }
+
+/* ---- results ---- */
+html[data-game="spades"] .ls-res { display: flex; flex-direction: column; gap: 14px; margin-top: 12px; }
+html[data-game="spades"] .ls-res :is(p, h4) { margin: 0; }
+html[data-game="spades"] .ls-res h4 { margin-bottom: 4px; font: 600 .95rem var(--font); color: var(--dim); }
+html[data-game="spades"] .ls-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+html[data-game="spades"] .ls-sides section { padding: 9px 12px; min-width: 0; }
+html[data-game="spades"] .ls-sides .us { background: repeating-linear-gradient(135deg, transparent 0 5px, rgba(28, 28, 34, .08) 5px 8px), #f08a24; color: #1c1c22; }
+html[data-game="spades"] .ls-sides .them { background: radial-gradient(circle, rgba(157, 180, 204, .2) 1.6px, transparent 1.8px) 0 0 / 8px 8px, #0e2236; color: #f4ecd8; border: 1.5px solid #9db4cc; }
+html[data-game="spades"] .ls-sides .who { font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
+html[data-game="spades"] .ls-sides .big { font: 400 3rem/1 var(--ls-title); }
+html[data-game="spades"] .ls-graph { width: 100%; height: auto; display: block; background: #f4ecd8; }
+html[data-game="spades"] .ls-graph text { font: 700 12px var(--font); fill: #1c1c22; }
+html[data-game="spades"] .ls-rows div { display: grid; grid-template-columns: 1fr auto 1fr; gap: 12px; align-items: baseline; padding: 4px 12px; border-bottom: 1px solid rgba(157, 180, 204, .3); }
+html[data-game="spades"] .ls-rows b { font: 400 1.35rem var(--ls-title); color: #ffb35c; }
+html[data-game="spades"] .ls-rows b:last-child { text-align: right; color: #f4ecd8; }

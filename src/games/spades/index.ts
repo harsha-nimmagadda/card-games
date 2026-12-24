@@ -1,3 +1,8 @@
+import '@fontsource/staatliches/latin-400.css';
+import '@fontsource/cabin/latin-500.css';
+import '@fontsource/cabin/latin-600.css';
+import '@fontsource/cabin/latin-700.css';
+import './theme.css';
 import { h } from '../../ui/dom';
 import { segmented, toggle } from '../../ui/widgets';
 import { lazyUI } from '../lazyUI';
@@ -11,28 +16,29 @@ import {
   type SpadesState,
   type SpadesView,
 } from './engine';
+import { renderHero } from './hero';
+import { renderResults } from './results';
 
-/** Home-card icon: Ace of Spades over a partner card with gold accent. viewBox 0 0 100 100. */
+/** Home-card icon: a record with a spade label, half out of its sleeve. viewBox 0 0 100 100. */
 const icon = `
-  <rect x="20" y="22" width="40" height="56" rx="5" fill="#fdfcf7" stroke="#333" stroke-width="1.5" transform="rotate(-12 40 50)"/>
-  <text x="27" y="40" font-family="Georgia,serif" font-weight="700" font-size="14" fill="#c8102e" transform="rotate(-12 40 50)">K</text>
-  <rect x="40" y="20" width="40" height="56" rx="5" fill="#fdfcf7" stroke="#333" stroke-width="1.5" transform="rotate(10 60 48)"/>
-  <text x="47" y="38" font-family="Georgia,serif" font-weight="700" font-size="14" fill="#161616" transform="rotate(10 60 48)">A</text>
-  <path d="M60 40 C56 47 47 52 47 58 C47 63 52 65 55 65 C57 65 58.5 63.5 59 62.5 C58.5 66 56 68 54 70 L66 70 C64 68 61.5 66 61 62.5 C61.5 63.5 63 65 65 65 C68 65 73 63 73 58 C73 52 64 47 60 40 Z" fill="#161616" transform="rotate(10 60 48)"/>
-  <circle cx="77" cy="24" r="5" fill="#e8b64c" stroke="#161616" stroke-width="1.2"/>`;
+  <rect x="4" y="4" width="92" height="92" rx="16" fill="#16324f"/>
+  <circle cx="60" cy="50" r="33" fill="#1c1c22" stroke="#9db4cc"/><circle cx="60" cy="50" r="27" fill="none" stroke="#9db4cc" stroke-opacity=".5"/><circle cx="60" cy="50" r="22" fill="none" stroke="#9db4cc" stroke-opacity=".5"/>
+  <circle cx="60" cy="50" r="15" fill="#f08a24"/><path transform="translate(60 50) scale(.19)" d="M0-50C-10-32-48-12-48 12C-48 30-32 38-20 38C-10 38-4 32-3 28Q-6 42-18 50H18Q6 42 3 28C4 32 10 38 20 38C32 38 48 30 48 12C48-12 10-32 0-50Z" fill="#1c1c22"/>
+  <rect x="11" y="17" width="33" height="66" fill="#f4ecd8"/><path d="M16 76V56H20V76ZM23 76V42H27V76ZM30 76V50H34V76ZM37 76V34H41V76Z" fill="#16324f"/><path d="M23 76V42H27V76Z" fill="#f08a24"/>`;
 
 const game: GameDef<SpadesState, SpadesAction, SpadesView, SpadesSettings> = {
   id: 'spades',
   name: 'Spades',
-  blurb: 'Partnership trick-taking: bid your tricks, break spades, dodge bags.',
+  blurb: 'Two against two: call your tricks, take them together, and don’t overdo it.',
   rules: [
-    'Four players in two partnerships: seats across the table play as a team.',
-    'Each player is dealt 13 cards. Starting left of the dealer, everyone bids 0 (Nil) to 13 tricks.',
-    'Follow the led suit if you can; otherwise play any card. Spades are always trump.',
-    'Spades cannot be led until a spade has been played (broken), unless you hold only spades.',
-    'Partners combine non-nil bids for a team contract: 10 pts per bid trick made, +1 per overtrick (bag), or −10 per bid trick if set.',
-    'Every 10 bags costs −100 points. Nil scores +100 if you take 0 tricks, or −100 if you take any (and those tricks count as bags).',
-    'First team to the target score wins (a team at −200 or below loses).',
+    'You and the player across from you are partners. Everyone gets 13 cards.',
+    'Starting left of the dealer, everyone bids how many tricks they will take. Your bid and your partner’s are added up.',
+    'Play a card of the suit that was led if you have one; otherwise play any card. The highest card of that suit wins, but any spade beats it, and the highest spade beats all.',
+    'You may not lead a spade until one has been played, unless you have nothing but spades.',
+    'Keep the bid: 10 points for each trick bid, and 1 for each extra trick. Miss it: lose 10 points for each trick bid.',
+    'Extra tricks are called bags. Every ten bags cost 100 points.',
+    'Nil is a bid of no tricks at all: 100 points if you manage it, 100 off if you take even one. Tricks taken by a failed Nil count as bags and do not help your partner’s bid.',
+    'The first side to reach 300 or 500 points wins. A side that falls to −200 loses.',
   ],
   minPlayers: 4,
   maxPlayers: 4,
@@ -42,16 +48,16 @@ const game: GameDef<SpadesState, SpadesAction, SpadesView, SpadesSettings> = {
   settings: {
     defaults: DEFAULT_SETTINGS,
     parse: parseSettings,
-    summary: (s) => `To ${s.target} · ${s.nil ? 'Nil on' : 'No nil'} · ${s.bagsPenalty ? '10-bag penalty' : 'No bag penalty'}`,
+    summary: (s) => `First to ${s.target} · ${s.nil ? 'Nil allowed' : 'No Nil'} · ${s.bagsPenalty ? 'Ten bags cost 100' : 'Bags are free'}`,
     form(get, set, disabled) {
       return h(
         'div',
         { class: 'settings-form' },
         segmented<300 | 500>(
-          'Target score',
+          'First to',
           [
-            { value: 300, text: '300', sub: 'Quick' },
-            { value: 500, text: '500', sub: 'Standard' },
+            { value: 300, text: '300 points', sub: 'Quick' },
+            { value: 500, text: '500 points', sub: 'Standard' },
           ],
           () => get().target,
           (target) => set({ ...get(), target }),
@@ -62,17 +68,19 @@ const game: GameDef<SpadesState, SpadesAction, SpadesView, SpadesSettings> = {
           { class: 'toggles' },
           toggle('Nil bids', () => get().nil, (nil) => set({ ...get(), nil }), {
             disabled,
-            hint: 'Bid 0 for ±100 points',
+            hint: 'Bid no tricks at all, for plus or minus 100',
           }),
-          toggle('10-bag penalty', () => get().bagsPenalty, (bagsPenalty) => set({ ...get(), bagsPenalty }), {
+          toggle('Bag penalty', () => get().bagsPenalty, (bagsPenalty) => set({ ...get(), bagsPenalty }), {
             disabled,
-            hint: '−100 points every 10 overtricks',
+            hint: 'Every ten extra tricks cost 100 points',
           }),
         ),
       );
     },
   },
   engine,
+  renderHero,
+  renderResults,
   createUI: lazyUI(() => import('./ui').then((m) => m.createUI)),
 };
 
