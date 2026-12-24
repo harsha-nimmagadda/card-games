@@ -281,7 +281,7 @@ describe('blackjack engine', () => {
     expect(next.shuffling).toBe(true);
     expect(next.shoe.length).toBe(52);
     expect(next.discard.length).toBe(0);
-    expect(next.last.toLowerCase()).toContain('shuffling');
+    expect(next.last).toContain('New shoe');
   });
 
   it('rejects illegal bets and out-of-turn actions and checks metadata', () => {
@@ -331,13 +331,15 @@ describe('blackjack engine', () => {
     expect(summary(view(over2, 0)).outcome).toEqual({ winners: [], title: 'The house wins', text: 'Finished with 900 chips (-100)' });
 
     // Multi-player broke elimination: P0 goes all-in and loses -> out next round
-    let s3 = withShoe(init(players(2), { ...baseSettings, startingChips: 500, rounds: 'broke' }, 1, 0), [
-      '4S', '5H', 'KH', 'TD', '8C', '9D',
+    let s3 = withShoe(init(players(3), { ...baseSettings, startingChips: 500, rounds: 'broke' }, 1, 0), [
+      '4S', '5H', '6H', 'KH', 'TD', '8C', '9C', '9D',
     ]);
     s3 = apply(s3, 0, { t: 'bet', amount: 500 }, 10)!;
     s3 = apply(s3, 1, { t: 'bet', amount: 10 }, 20)!;
+    s3 = apply(s3, 2, { t: 'bet', amount: 10 }, 20)!;
     s3 = apply(s3, 0, { t: 'stand' }, 30)!;
     s3 = apply(s3, 1, { t: 'stand' }, 40)!;
+    s3 = apply(s3, 2, { t: 'stand' }, 40)!;
     let t = 40;
     while (s3.phase === 'dealer') {
       t += DEALER_TICK_MS;
@@ -347,7 +349,43 @@ describe('blackjack engine', () => {
     expect(r2.phase).toBe('bet');
     expect(r2.out[0]).toBe(true);
     expect(r2.out[1]).toBe(false);
-    expect(view(r2, 1).toAct).toEqual([1]);
+    expect(view(r2, 1).toAct).toEqual([1, 2]);
+    // With one player left there is nobody to beat: the match ends.
+    const alone = apply({ ...s3, chips: [0, 490, 5] }, 1, { t: 'next' }, t + 10)!;
+    expect(alone.phase).toBe('over');
+    expect(summary(view(alone, 1)).outcome!.winners).toEqual([1]);
+  });
+
+  it('rising stakes: the minimum doubles every 8 rounds, and a solo player can break the bank', () => {
+    const st: BJSettings = { ...baseSettings, rounds: 'broke' };
+    const over = { phase: 'roundOver' as const };
+    const s = init(players(1), st, 1, 0);
+    expect(apply({ ...s, ...over, round: 7 }, 0, { t: 'next' }, 1)!.minBet).toBe(10);
+    const up = apply({ ...s, ...over, round: 8 }, 0, { t: 'next' }, 1)!;
+    expect(view(up, 0)).toMatchObject({ minBet: 20, maxBet: 1000, round: 9 });
+    expect(up.last).toContain('Minimum bet is now 20');
+    expect(apply(up, 0, { t: 'bet', amount: 10 }, 2)).toBeNull();
+    expect(apply({ ...s, ...over, round: 40, chips: [300] }, 0, { t: 'next' }, 1)!.phase).toBe('over'); // the minimum is 320
+    const rich = apply({ ...s, ...over, round: 5, chips: [5000] }, 0, { t: 'next' }, 1)!;
+    expect(summary(view(rich, 0)).outcome!.title).toBe('You broke the bank!');
+    // The normal match lengths keep one minimum.
+    expect(apply({ ...init(players(1), baseSettings, 1, 0), ...over, round: 16 }, 0, { t: 'next' }, 1)!.minBet).toBe(10);
+  });
+
+  it('hurries once every person is out, and collects match facts for the end only', () => {
+    const mixed: PlayerInfo[] = [{ seat: 0, name: 'Me', kind: 'human' }, ...players(3, 'normal').slice(1)];
+    const s = { ...init(mixed, baseSettings, 1, 0), phase: 'roundOver' as const, phaseAt: 0 };
+    expect(tick(s, ROUND_OVER_MS / 2)).toBeNull();
+    expect(tick({ ...s, out: [true, false, false], chips: [0, 1000, 1000] }, ROUND_OVER_MS / 2)!.phase).toBe('bet');
+
+    let r = withShoe(init(players(1), baseSettings, 1, 0), ['AS', '9H', 'KC', '8D']);
+    r = apply(r, 0, { t: 'bet', amount: 100 }, 10)!;
+    r = tick(r, 10 + DEALER_TICK_MS)!;
+    expect(view(r, 0).stats).toBeNull();
+    const v = view({ ...r, phase: 'over' }, 0);
+    expect(v.stats).toEqual({ history: [[1000], [1150]], blackjacks: [1], bestStreak: [1], biggestWin: { seat: 0, amount: 150, round: 1 } });
+    expect(parseView(JSON.parse(JSON.stringify(v)))).toEqual(v);
+    expect(parseView({ ...v, stats: { ...v.stats, bestStreak: [] } })).toBeNull();
   });
 
   it('hides dealer hole card and shoe in view; parseView round-trips and rejects invalid data', () => {

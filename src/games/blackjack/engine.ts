@@ -5,12 +5,13 @@
 import { draw, isCard, parseCards, shuffledDeck, type Card } from '../../cards/deck';
 import { makeRng, shuffle } from '../rng';
 import type { GameEngine, PlayerInfo, Seat, ViewSummary } from '../types';
-import { bool, isInt, isObj } from '../util';
+import { bool, isInt, isIntArray, isObj } from '../util';
 import { botMove } from './bot';
 
 export interface BJSettings {
   startingChips: 500 | 1000;
   minBet: 10 | 25;
+  /** 'broke' = rising stakes: the minimum bet doubles every RISE_EVERY rounds until one player is left. */
   rounds: 10 | 20 | 'broke';
   decks: 1 | 6;
   hitSoft17: boolean;
@@ -35,8 +36,15 @@ export function parseSettings(x: unknown): BJSettings {
   };
 }
 
-export const DEALER_TICK_MS = 600;
-export const ROUND_OVER_MS = 4000;
+export const DEALER_TICK_MS = 850;
+export const ROUND_OVER_MS = 6000;
+/** Nobody at the table is a person any more: hurry to the end. */
+const FAST = 0.2;
+/** Rising stakes: rounds per level, and what a solo player has to reach to break the bank. */
+export const RISE_EVERY = 8;
+export const BANK_GOAL = 5;
+/** Most rows kept in the chip history. */
+const HISTORY_MAX = 400;
 export const MAX_SPLIT_HANDS = 4;
 
 export type BJPhase = 'bet' | 'insurance' | 'play' | 'dealer' | 'roundOver' | 'over';
@@ -55,8 +63,22 @@ export interface BJHand {
   net: number;
 }
 
+export interface BJStats {
+  /** Chips per seat at the start and after every round. */
+  history: number[][];
+  blackjacks: number[];
+  /** Most rounds won in a row. */
+  bestStreak: number[];
+  biggestWin: { seat: Seat; amount: number; round: number } | null;
+}
+
 export interface BJState {
   settings: BJSettings;
+  /** Current minimum bet (grows with rising stakes). */
+  minBet: number;
+  humans: boolean[];
+  stats: BJStats;
+  streak: number[];
   names: string[];
   phase: BJPhase;
   round: number;
@@ -137,6 +159,8 @@ export interface BJView {
   toAct: Seat[];
   moves: number;
   last: string;
+  /** Only once the match is over. */
+  stats: BJStats | null;
 }
 
 // ---------------------------------------------------------------- hand math
@@ -190,13 +214,17 @@ export function formatHandTotal(cards: readonly (Card | null)[]): string {
   if (vis.length === 0) return '';
   const { total, soft, bust } = handTotal(vis);
   if (bust) return `Bust (${total})`;
-  if (soft && total < 21) return `${total - 10} / ${total}`;
+  if (soft && total < 21) return `${total - 10} or ${total}`;
   return String(total);
 }
 
 // ---------------------------------------------------------------- helpers
 
-const maxBetFor = (st: BJSettings): number => st.minBet * 50;
+const maxBetFor = (s: BJState): number => s.minBet * 50;
+const speed = (s: BJState): number => (s.humans.some(Boolean) && !s.humans.some((h, i) => h && !s.out[i]) ? FAST : 1);
+
+/** Chips a seat won or lost this round, insurance included. */
+export const roundNet = (seat: { hands: readonly { net: number }[]; insuranceNet: number }): number => seat.hands.reduce((a, h) => a + h.net, 0) + seat.insuranceNet;
 
 function drawOne(
   shoe: Card[],
@@ -312,13 +340,28 @@ function settleAllHands(s: BJState, now: number): BJState {
     }),
   );
 
-  const dLabel = dealerBJ ? 'Dealer Blackjack!' : dInfo.bust ? `Dealer busts (${dInfo.total})` : `Dealer has ${dInfo.total}`;
+  const st = s.stats;
+  const nets = hands.map((list, i) => roundNet({ hands: list, insuranceNet: s.insuranceNet[i]! }));
+  const streak = nets.map((v, i) => (v > 0 ? s.streak[i]! + 1 : v < 0 ? 0 : s.streak[i]!));
+  let biggestWin = st.biggestWin;
+  nets.forEach((amount, seat) => {
+    if (amount > 0 && amount > (biggestWin?.amount ?? 0)) biggestWin = { seat, amount, round: s.round };
+  });
+  const stats: BJStats = {
+    history: [...(st.history.length >= HISTORY_MAX ? st.history.filter((_, i) => i % 2 === 0) : st.history), chips.slice()],
+    blackjacks: st.blackjacks.map((b, i) => b + (hands[i]!.some((h) => isNaturalBlackjack(h.cards, h.fromSplit)) ? 1 : 0)),
+    bestStreak: st.bestStreak.map((b, i) => Math.max(b, streak[i]!)),
+    biggestWin,
+  };
+  const dLabel = dealerBJ ? 'Dealer Blackjack!' : dInfo.bust ? `Dealer busts with ${dInfo.total}` : `Dealer has ${dInfo.total}`;
   return {
     ...s,
     phase: 'roundOver',
     dealerRevealed: true,
     chips,
     hands,
+    stats,
+    streak,
     phaseAt: now,
     last: dLabel,
   };
@@ -334,7 +377,7 @@ function advancePlayOrDealer(s: BJState, now: number): BJState {
     turnSeat: 0,
     turnHand: 0,
     phaseAt: now,
-    last: `Dealer reveals ${formatHandTotal(s.dealer)}`,
+    last: `Dealer shows ${formatHandTotal(s.dealer)}`,
   };
 }
 
@@ -436,9 +479,14 @@ function finishRound(s: BJState, now: number): BJState {
   let shoeSeq = s.shoeSeq;
   let shuffling = false;
 
-  const allBroke = s.chips.every((c) => c < s.settings.minBet);
-  const reachedMax = s.settings.rounds !== 'broke' && s.round >= s.settings.rounds;
-  if (allBroke || reachedMax) {
+  const rising = s.settings.rounds === 'broke';
+  const minBet = rising ? s.settings.minBet * 2 ** Math.floor(s.round / RISE_EVERY) : s.minBet;
+  const left = s.chips.filter((c) => c >= minBet).length;
+  const finished =
+    left === 0 ||
+    (n > 1 && left === 1) || // nobody left to play against
+    (rising ? n === 1 && s.chips[0]! >= s.settings.startingChips * BANK_GOAL : s.round >= Number(s.settings.rounds));
+  if (finished) {
     return { ...s, phase: 'over', phaseAt: now };
   }
 
@@ -452,11 +500,13 @@ function finishRound(s: BJState, now: number): BJState {
     shuffling = true;
   }
 
-  const out = s.chips.map((c) => c < s.settings.minBet);
+  const out = s.chips.map((c) => c < minBet);
+  const news = `${shuffling ? 'New shoe. ' : ''}${minBet > s.minBet ? `Minimum bet is now ${minBet}. ` : ''}Place your bets`;
   return {
     ...s,
     phase: 'bet',
     round: s.round + 1,
+    minBet,
     shoe,
     discard,
     shoeSeq,
@@ -473,7 +523,7 @@ function finishRound(s: BJState, now: number): BJState {
     turnHand: 0,
     phaseAt: now,
     rng,
-    last: shuffling ? 'Shuffling shoe — place your bets' : 'Place your bets',
+    last: news,
   };
 }
 
@@ -486,6 +536,10 @@ export function init(players: PlayerInfo[], settings: BJSettings, seed: number, 
   const n = players.length;
   return {
     settings: st,
+    minBet: st.minBet,
+    humans: players.map((p) => p.kind === 'human'),
+    stats: { history: [players.map(() => st.startingChips)], blackjacks: players.map(() => 0), bestStreak: players.map(() => 0), biggestWin: null },
+    streak: players.map(() => 0),
     names: players.map((p) => p.name),
     phase: 'bet',
     round: 1,
@@ -518,8 +572,8 @@ export function apply(s: BJState, seat: Seat, a: BJAction, now: number): BJState
 
   if (a.t === 'bet') {
     if (s.phase !== 'bet' || s.out[seat] || s.bets[seat]! > 0) return null;
-    const maxAllowed = Math.min(maxBetFor(s.settings), s.chips[seat]!);
-    if (a.amount < s.settings.minBet || a.amount > maxAllowed) return null;
+    const maxAllowed = Math.min(maxBetFor(s), s.chips[seat]!);
+    if (a.amount < s.minBet || a.amount > maxAllowed) return null;
     const chips = s.chips.slice();
     const bets = s.bets.slice();
     const lastBet = s.lastBet.slice();
@@ -648,7 +702,7 @@ export function apply(s: BJState, seat: Seat, a: BJAction, now: number): BJState
 
 export function tick(s: BJState, now: number): BJState | null {
   if (s.phase === 'dealer') {
-    if (now - s.phaseAt < DEALER_TICK_MS) return null;
+    if (now - s.phaseAt < DEALER_TICK_MS * speed(s)) return null;
     if (hasLivePlayerHand(s.hands) && dealerShouldHit(s.dealer, s.settings.hitSoft17)) {
       const d = drawOne(s.shoe, s.discard, s.rng, s.shoeSeq, s.shuffling);
       if (!d.card) return settleAllHands(s, now);
@@ -663,13 +717,13 @@ export function tick(s: BJState, now: number): BJState | null {
         dealer,
         phaseAt: now,
         moves: s.moves + 1,
-        last: `Dealer draws (${formatHandTotal(dealer)})`,
+        last: handTotal(dealer).bust ? `Dealer busts with ${handTotal(dealer).total}` : `Dealer draws: ${formatHandTotal(dealer)}`,
       };
     }
     return settleAllHands(s, now);
   }
   if (s.phase === 'roundOver') {
-    if (now - s.phaseAt < ROUND_OVER_MS) return null;
+    if (now - s.phaseAt < ROUND_OVER_MS * speed(s)) return null;
     return finishRound(s, now);
   }
   return null;
@@ -691,8 +745,8 @@ export function view(s: BJState, _seat: Seat | null): BJView {
     phase: s.phase,
     round: s.round,
     maxRounds: s.settings.rounds,
-    minBet: s.settings.minBet,
-    maxBet: maxBetFor(s.settings),
+    minBet: s.minBet,
+    maxBet: maxBetFor(s),
     startingChips: s.settings.startingChips,
     hitSoft17: s.settings.hitSoft17,
     decks: s.settings.decks,
@@ -728,12 +782,20 @@ export function view(s: BJState, _seat: Seat | null): BJView {
     toAct: toActFor(s),
     moves: s.moves,
     last: s.last,
+    stats: s.phase === 'over' ? s.stats : null,
   };
 }
 
 const PHASES: readonly BJPhase[] = ['bet', 'insurance', 'play', 'dealer', 'roundOver', 'over'];
 const PLAY_ACTIONS: readonly PlayActionName[] = ['hit', 'stand', 'double', 'split', 'surrender'];
 const HAND_RESULTS: readonly HandResult[] = ['win', 'lose', 'push', 'blackjack', 'bust', 'surrender'];
+
+function isValidStats(x: unknown, n: number): x is BJStats {
+  if (!isObj(x) || !Array.isArray(x.history) || x.history.length > 1000 || !x.history.every((r) => isIntArray(r, n, 0, 1e9))) return false;
+  if (!isIntArray(x.blackjacks, n, 0, 1e5) || !isIntArray(x.bestStreak, n, 0, 1e5)) return false;
+  const b = x.biggestWin;
+  return b === null || (isObj(b) && isInt(b.seat, 0, n - 1) && isInt(b.amount, 0, 1e9) && isInt(b.round, 1, 10000));
+}
 
 export function parseView(x: unknown): BJView | null {
   if (!isObj(x)) return null;
@@ -764,7 +826,7 @@ export function parseView(x: unknown): BJView | null {
   if (typeof phase !== 'string' || !PHASES.includes(phase as BJPhase)) return null;
   if (!isInt(round, 1, 10000)) return null;
   if (maxRounds !== 'broke' && maxRounds !== 10 && maxRounds !== 20) return null;
-  if (!isInt(minBet, 1, 1000) || !isInt(maxBet, 1, 100000) || !isInt(startingChips, 1, 100000)) return null;
+  if (!isInt(minBet, 1, 1e8) || !isInt(maxBet, 1, 1e10) || !isInt(startingChips, 1, 100000)) return null;
   if (typeof hitSoft17 !== 'boolean' || (decks !== 1 && decks !== 6)) return null;
   if (!isInt(shoe, 0, 12 * 52) || !isInt(discard, 0, 12 * 52) || !isInt(shoeSeq, 1, 100000) || typeof shuffling !== 'boolean') return null;
   if (!Array.isArray(dealer) || dealer.length > 21 || !dealer.every((c, idx) => (c === null && idx === 1) || isCard(c))) return null;
@@ -795,14 +857,15 @@ export function parseView(x: unknown): BJView | null {
   if (!Array.isArray(toAct) || toAct.length > n || !toAct.every((t) => isInt(t, 0, n - 1))) return null;
   if (!isInt(moves, 0, 1e7) || typeof last !== 'string' || last.length > 160) return null;
 
+  if (x.stats !== null && !isValidStats(x.stats, n)) return null;
+
   return x as unknown as BJView;
 }
 
 export function summary(v: BJView): ViewSummary {
   const scores = v.seats.map((s) => s.chips);
-  const roundTag = v.maxRounds === 'broke' ? `Round ${v.round}` : `Round ${v.round}/${v.maxRounds}`;
-  const status = v.last ? `${roundTag} · ${v.last}` : roundTag;
-  if (v.phase !== 'over') return { toAct: v.toAct, scores, status, outcome: null, quiet: v.phase === 'roundOver' };
+  const status = v.last || `Round ${v.round}`;
+  if (v.phase !== 'over') return { toAct: v.toAct, scores, status, outcome: null, quiet: v.phase === 'roundOver' || v.seats.length === 1 };
 
   if (v.seats.length === 1) {
     const chips = v.seats[0]!.chips;
@@ -814,7 +877,7 @@ export function summary(v: BJView): ViewSummary {
       status,
       outcome: {
         winners: net > 0 ? [0] : [],
-        title: net > 0 ? 'You beat the house!' : net === 0 ? 'You broke even' : chips > 0 ? 'The house wins' : 'Out of chips',
+        title: v.maxRounds === 'broke' && chips >= v.startingChips * BANK_GOAL ? 'You broke the bank!' : net > 0 ? 'You beat the house!' : net === 0 ? 'You broke even' : chips > 0 ? 'The house wins' : 'Out of chips',
         text: `Finished with ${chips} chips (${sign})`,
       },
     };
