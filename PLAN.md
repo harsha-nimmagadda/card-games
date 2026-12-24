@@ -114,7 +114,8 @@ start and results screens), ready to split out later. Claude only, one game at a
 - **Spades "Late Set": done** (24 Dec 2026). Notes under "Spades" below.
 - **Bluff "Tall Story": done** (24 Dec 2026). Notes under "Bluff" below.
 - **Go Fish "Pocket Pond": done** (24 Dec 2026). Notes under "Go Fish" below.
-- **Next: Crazy Eights**, then Solitaire.
+- **Klondike Solitaire "Window Seat": done** (24 Dec 2026). Notes under "Klondike Solitaire" below.
+- **Next: Crazy Eights**.
 
 Approved rule decisions, to be done in each game's own pass:
 - Teen Patti: a seen player may not demand a Show against a blind player (done).
@@ -244,6 +245,20 @@ Approved rule decisions, to be done in each game's own pass:
   none and what they took since. Hard takes certain catches first and otherwise plays every ask out over 124 deals, about 3 ms a move.
   Against Normals it wins 60 / 60 / 57 / 51% with 2 / 3 / 4 / 6 players (even: 50 / 33 / 25 / 17%); Normal wins about 65% against Easy
   at every size. Tests: `tests/go-fish-bots.test.ts`.
+
+### Klondike Solitaire
+
+- The rainy window is a DOM layer behind the canvas (the static layer leaves a hole), rain and light move by CSS only. The light goes from
+  morning to evening with the cards that are home. `layout.ts` is pure and tested, with the stock on the left or the right.
+- `solver.ts` is a best-first search limited by the number of positions, never by time, so a seed gives the same deal on every phone. Its
+  line is replayed through the real engine before a deal is called proven. `deals.ts` holds 120 seeds each for draw 1 and draw 3 that are
+  winnable under every rule combination; a deal comes from there when the search finds nothing.
+- `deal` in the state is `proven`, `unproven` or `random`; only a proven deal says "This deal can be won".
+- Setting `empty`: only kings (standard) or any card on an empty column. `whyNot` and `whyNowhere` explain a refused move in words.
+- `stuck` is exact (`canProgress`): it only appears when no line of play can change anything any more.
+- The clock is made of ticks (`clockAt`); a gap over `SLEEP_MS` 3 s is not counted, and the menu pauses it. Leaving after the first move
+  counts as a deal not won. Results are kept per way of playing in `cg.solitaire.records.v1`.
+- Hits and drop places come from the position (`scan()` in `ui.ts`), not from the last drawn frame, so quick taps always land.
 
 ### Indian Rummy
 

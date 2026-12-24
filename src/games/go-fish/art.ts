@@ -563,7 +563,8 @@ export function drawBubble(g: G, r: Rect, b: Bubble): void {
   // Little room: "Kim, got" instead of "Kim, have you got".
   const small = b.name && b.small === ', have you got' && measure(g, b.name + b.small, s1) > room * 1.1 ? ', got' : b.small;
   const s2 = Math.min(r.h * 0.48, r.w * 0.19);
-  label(g, clip(g, b.name, s1, room - measure(g, small, s1)) + small, cx, r.y + r.h * 0.27, s1, { color: C.dim, max: room });
+  const line = b.name + small;
+  label(g, measure(g, line, s1) <= room * 1.1 ? line : clip(g, b.name, s1, room - measure(g, small, s1)) + small, cx, r.y + r.h * 0.27, s1, { color: C.dim, max: room });
   label(g, b.big, cx, r.y + r.h * 0.64, s2, { title: true, max: room, color: b.tone === 'no' ? '#a8362c' : C.ink });
   g.restore();
 }
