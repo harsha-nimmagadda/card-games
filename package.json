@@ -19,9 +19,11 @@
   "dependencies": {
     "@fontsource/alegreya-sans": "^5.3.1",
     "@fontsource/barlow-condensed": "^5.3.1",
+    "@fontsource/bowlby-one": "^5.3.1",
     "@fontsource/cabin": "^5.3.1",
     "@fontsource/cormorant-infant": "^5.3.1",
     "@fontsource/courier-prime": "^5.3.1",
+    "@fontsource/fredoka": "^5.3.1",
     "@fontsource/josefin-sans": "^5.3.1",
     "@fontsource/khand": "^5.3.1",
     "@fontsource/lilita-one": "^5.3.1",

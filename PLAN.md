@@ -113,7 +113,8 @@ start and results screens), ready to split out later. Claude only, one game at a
 - **Hearts "Thorn Queen": done** (24 Dec 2026). Notes under "Hearts" below.
 - **Spades "Late Set": done** (24 Dec 2026). Notes under "Spades" below.
 - **Bluff "Tall Story": done** (24 Dec 2026). Notes under "Bluff" below.
-- **Next: Crazy Eights**, then Go Fish, Solitaire.
+- **Crazy Eights "Eights Parade": done** (24 Dec 2026). Notes under "Crazy Eights" below.
+- **Next: Go Fish**, then Solitaire.
 
 Approved rule decisions, to be done in each game's own pass:
 - Teen Patti: a seen player may not demand a Show against a blind player (done).
@@ -214,6 +215,22 @@ Approved rule decisions, to be done in each game's own pass:
 - Hard bot: deals the unseen cards at random and plays every legal card out over 80 deals (160 for the bid and Nil), about 1 to 3 ms a
   move. Wins 92% against a pair of Normals (was 55%). Normal now ducks once the bid is made; Easy bids roughly right and plays a random
   card about one time in five, so Normal wins 77% against it (was 98%). Tests: `tests/spades-bots.test.ts`.
+
+### Crazy Eights
+
+- Street parade in four inks. Every colour is also a shape (coral triangle, amber circle, teal square, violet wave), and the colour in play is
+  a word, a shape and the tint of the table. Card codes are still `R/Y/G/B`; names, shapes and inks are in `COLOR_META`.
+- 100 cards: every eight is wild (`W` Eight, `W4` Eight +4), there are no coloured 8s.
+- A drawn card is secret: the view says that somebody `drew`, only the owner gets `drawnCard`. A card that does not fit stays on show for
+  `DRAW_REST_MS` 1.6 s and `tick` passes the turn, so the speed of a pass says nothing about the card.
+- `lacks` holds what the table may conclude (somebody drew instead of playing on this colour or sign). The Hard bot uses only that and its own hand.
+- A forgotten "Last card" can be caught for `CATCH_WAIT_MS` 2.6 s; bots react after 1.3 s, so people have a chance. Several people on one
+  device: the hand is turned over and there is a button per person (`UICtx.actAs`).
+- `stats` (cards made to draw, longest streak, catches) only in the view when the match is over. `endReason` says who won and why.
+- `layout.ts` is pure and tested; taps are checked against the current hand, not the last drawn frame. In the match Enter plays the chosen
+  card and is kept from opening the chat (key listener in the capture phase).
+- Hard plays out deals that fit the public facts, 4-10 ms a move. Against Normals it wins 67 / 48 / 37 / 26% with 2 / 3 / 4 / 6 players
+  (even: 50 / 33 / 25 / 17%), 87% in a two-player match to 500. Normal against Easy: 68 / 47 / 40 / 26%. Tests: `tests/crazy-eights-bots.test.ts`.
 
 ### Bluff
 

@@ -1,0 +1,175 @@
+/* Crazy Eights "Eights Parade": a street parade printed in four inks. Light theme; everything scoped to this game. */
+html[data-game="crazy-eights"] {
+  --bg: #ffeec4;
+  --bg-2: #fff6e0;
+  --panel: #fffdf5;
+  --panel-2: #fff6e0;
+  --input-bg: #fffdf5;
+  --border: #1f1a3d;
+  --border-soft: rgba(31, 26, 61, .2);
+  --text: #1f1a3d;
+  --dim: #5b5478;
+  --accent: #c42b20;
+  --accent-ink: #fffdf5;
+  --danger: #b02318;
+  --warn: #8a5200;
+  --ep-title: 'Bowlby One', 'Arial Black', sans-serif;
+  --font: 'Fredoka', 'Trebuchet MS', sans-serif;
+  --font-display: 'Bowlby One', 'Arial Black', sans-serif;
+  --radius: 12px;
+  color-scheme: light;
+  background-color: #ffeec4;
+}
+html[data-game="crazy-eights"] body {
+  background: radial-gradient(circle at 50% 50%, rgba(31, 26, 61, .09) 0 1.4px, transparent 1.6px) 0 0 / 12px 12px, #ffeec4;
+}
+html[data-game="crazy-eights"] select option { background: #fffdf5; }
+html[data-game="crazy-eights"] ::placeholder { color: rgba(31, 26, 61, .5); }
+html[data-game="crazy-eights"] :is(h1, h2, h3, .modal-title, .room-code, .curtain-big) { font-family: var(--ep-title); font-weight: 400; letter-spacing: 0; text-shadow: none; }
+html[data-game="crazy-eights"] .modal-title { font-size: 1.35rem; line-height: 1.2; }
+html[data-game="crazy-eights"] .mbar-title h2 { font-size: 1.1rem; }
+html[data-game="crazy-eights"] .card-name { font-family: var(--ep-title); font-weight: 400; }
+html[data-game="crazy-eights"] .mbar-status { font-weight: 700; }
+html[data-game="crazy-eights"] .mbar-status.my-turn { color: var(--accent); }
+
+html[data-game="crazy-eights"] :is(.btn, .icon-btn, .modal-close) { background: #fffdf5; border: 2px solid #1f1a3d; border-radius: 12px; box-shadow: 0 3px 0 #1f1a3d; color: #1f1a3d; }
+html[data-game="crazy-eights"] .btn { font-weight: 600; }
+html[data-game="crazy-eights"] :is(.btn, .icon-btn):hover:not(:disabled) { background: #ffe08a; border-color: #1f1a3d; }
+html[data-game="crazy-eights"] :is(.btn, .icon-btn):active:not(:disabled) { transform: translateY(2px); box-shadow: 0 1px 0 #1f1a3d; }
+html[data-game="crazy-eights"] .btn:disabled { opacity: 1; color: #6f688c; background: #efe6d2; border-color: #9b94b5; box-shadow: none; }
+html[data-game="crazy-eights"] .btn.primary { background: #c42b20; border-color: #1f1a3d; color: #fffdf5; }
+html[data-game="crazy-eights"] .btn.primary:hover:not(:disabled) { background: #dd3d31; border-color: #1f1a3d; }
+html[data-game="crazy-eights"] .btn.primary:disabled { background: #efe6d2; color: #6f688c; border-color: #9b94b5; }
+html[data-game="crazy-eights"] .btn.danger { color: #b02318; border-color: #b02318; box-shadow: 0 3px 0 #b02318; }
+html[data-game="crazy-eights"] .btn.danger:hover:not(:disabled) { background: #ffe0d8; color: #b02318; border-color: #b02318; }
+html[data-game="crazy-eights"] :is(.btn.link, button.link) { background: none; border: 0; box-shadow: none; color: var(--accent); }
+html[data-game="crazy-eights"] .backdrop { background: rgba(31, 26, 61, .55); }
+html[data-game="crazy-eights"] .modal { background: #fff6e0; border: 3px solid #1f1a3d; border-radius: 16px; box-shadow: 0 18px 44px rgba(31, 26, 61, .4); }
+html[data-game="crazy-eights"] .modal-foot { border-top: 2px dashed rgba(31, 26, 61, .3); }
+html[data-game="crazy-eights"] :is(.name-input, .code-input, .seat-name, .seat-kind, .tiny-select, .chat-input) { border: 2px solid #9b94b5; border-radius: 9px; }
+html[data-game="crazy-eights"] :is(.name-input, .code-input, .seat-name, .seat-kind, .tiny-select, .chat-input):focus { border-color: #1f1a3d; box-shadow: 0 0 0 3px rgba(31, 26, 61, .2); }
+html[data-game="crazy-eights"] .seg { border: 2px solid #9b94b5; border-radius: 9px; }
+html[data-game="crazy-eights"] .seg.on { background: #1f1a3d; border-color: #1f1a3d; color: #fffdf5; }
+html[data-game="crazy-eights"] .seg.on * { color: inherit; }
+html[data-game="crazy-eights"] .switch { border-color: #1f1a3d; }
+html[data-game="crazy-eights"] .panel { border: 2px solid #1f1a3d; box-shadow: none; }
+html[data-game="crazy-eights"] .tag { background: #fff6e0; color: #3b355c; border-color: #9b94b5; }
+html[data-game="crazy-eights"] .tag.ok { background: #00695e; color: #fffdf5; border-color: #00695e; }
+html[data-game="crazy-eights"] .tag.wait { background: #ffe9a8; color: #5c3b00; border-color: #c9952a; }
+html[data-game="crazy-eights"] .tag.voice { background: #d8ecf8; color: #14506f; border-color: #6ba3c2; }
+html[data-game="crazy-eights"] :is(.toast, .chat.in-game) { background: #fffdf5; border-color: #1f1a3d; }
+html[data-game="crazy-eights"] table.results tr.me td { background: rgba(255, 211, 92, .35); }
+
+/* The plates already show every name, card count and turn. */
+html[data-game="crazy-eights"] .match .strip { display: none; }
+html[data-game="crazy-eights"] .turn-banner {
+  border: 3px solid #1f1a3d; background: #ffb400; color: #1f1a3d; border-radius: 10px; font-family: var(--ep-title); font-weight: 400; font-size: clamp(1.4rem, 6.6vw, 2.1rem); padding: 6px 20px;
+  box-shadow: 0 5px 0 #1f1a3d;
+}
+html[data-game="crazy-eights"] .curtain { background: conic-gradient(from 20deg at 50% 50%, #ee4a40 0 25%, #ffb400 0 50%, #00897a 0 75%, #6a4cff 0); }
+html[data-game="crazy-eights"] .curtain-card { background: #fff6e0; border: 3px solid #1f1a3d; border-radius: 16px; box-shadow: 0 8px 0 #1f1a3d; }
+
+/* ---- the street: its colour is the colour in play ---- */
+html[data-game="crazy-eights"] .ep-street { background-color: #fff6e0; transition: background-color .35s; }
+html[data-game="crazy-eights"] .ep-street[data-ink="R"] { background-color: #ffcfc4; }
+html[data-game="crazy-eights"] .ep-street[data-ink="Y"] { background-color: #ffe08a; }
+html[data-game="crazy-eights"] .ep-street[data-ink="G"] { background-color: #b0e5d6; }
+html[data-game="crazy-eights"] .ep-street[data-ink="B"] { background-color: #d3caff; }
+
+/* ---- action bar ---- */
+html[data-game="crazy-eights"] .card-bar { background: #1f1a3d; }
+html[data-game="crazy-eights"] .card-bar .btn { min-height: 50px; min-width: 0; padding: 4px 8px; font-size: 1.02rem; line-height: 1.1; box-shadow: 0 3px 0 #000; overflow-wrap: anywhere; }
+html[data-game="crazy-eights"] .card-bar .btn.primary { background: #ffb400; color: #1f1a3d; }
+html[data-game="crazy-eights"] .card-bar .btn.primary:hover:not(:disabled) { background: #ffc840; }
+html[data-game="crazy-eights"] .card-bar .btn:is(.ep-last, .ep-catch) { background: #d8352b; color: #fffdf5; border-color: #fffdf5; font-family: var(--ep-title); font-weight: 400; }
+html[data-game="crazy-eights"] .card-bar .btn:is(.ep-last, .ep-catch):hover:not(:disabled) { background: #ee4a40; color: #fffdf5; border-color: #fffdf5; }
+html[data-game="crazy-eights"] .card-bar .btn.ep-called { background: #00695e; }
+html[data-game="crazy-eights"] .card-bar .btn.ep-called:hover:not(:disabled) { background: #00897a; }
+@media (prefers-reduced-motion: no-preference) {
+  html[data-game="crazy-eights"] .card-bar .btn:is(.ep-last, .ep-catch):not(.ep-called) { animation: ep-beat .7s ease-in-out infinite; }
+}
+@keyframes ep-beat { 50% { transform: scale(1.035); background: #ee4a40; } }
+@media not all and (orientation: landscape) and (max-height: 520px) {
+  /* Fixed height: the street must not jump when the buttons come and go. */
+  html[data-game="crazy-eights"] .card-bar { height: calc(72px + env(safe-area-inset-bottom)); justify-content: center; }
+  html[data-game="crazy-eights"] .card-bar-row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); width: 100%; max-width: 520px; margin: 0 auto; gap: 8px; }
+  html[data-game="crazy-eights"] .card-bar-row:has(.btn:nth-child(4)) .btn { font-size: .82rem; padding: 4px; }
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  html[data-game="crazy-eights"] .match { grid-template-columns: minmax(0, 1fr); }
+  html[data-game="crazy-eights"] .turn-banner { left: calc(50% - 77px); font-size: 1.5rem; }
+  html[data-game="crazy-eights"] :is(.card-bar, .card-bar.many) { width: 154px; }
+  html[data-game="crazy-eights"] .card-bar-row { display: flex !important; }
+}
+
+/* ---- colour picker, in the place of the piles ---- */
+html[data-game="crazy-eights"] .ep-pick { position: absolute; z-index: 3; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+html[data-game="crazy-eights"] .ep-ink {
+  display: grid; grid-template-columns: auto 1fr; grid-template-rows: 1fr 1fr; column-gap: 7px; align-items: center; min-width: 0; min-height: 0; padding: 2px 8px; text-align: left;
+  border: 2.5px solid #1f1a3d; border-radius: 10px; box-shadow: 0 3px 0 #1f1a3d; cursor: pointer; font-family: var(--font);
+}
+html[data-game="crazy-eights"] .ep-ink .ep-shape { grid-row: 1 / 3; width: clamp(22px, 5vh, 40px); }
+html[data-game="crazy-eights"] .ep-ink b { align-self: end; font: 400 clamp(.8rem, 2.4vh, 1.15rem)/1 var(--ep-title); }
+html[data-game="crazy-eights"] .ep-ink small { align-self: start; font-size: clamp(.68rem, 1.9vh, .85rem); line-height: 1.1; font-weight: 600; white-space: nowrap; }
+html[data-game="crazy-eights"] .ep-ink:hover { filter: brightness(1.08); }
+html[data-game="crazy-eights"] .ep-ink:active { transform: translateY(2px); box-shadow: 0 1px 0 #1f1a3d; }
+html[data-game="crazy-eights"] .ep-shape { display: inline-block; line-height: 0; }
+html[data-game="crazy-eights"] .ep-shape svg { width: 100%; height: auto; }
+@media (prefers-reduced-motion: no-preference) { html[data-game="crazy-eights"] .ep-pick .ep-ink { animation: ep-pop .16s ease-out backwards; } }
+@keyframes ep-pop { from { transform: scale(.7); opacity: 0; } }
+
+/* ---- tips ---- */
+html[data-game="crazy-eights"] .ep-tips {
+  position: absolute; top: 1px; right: 4px; width: 24px; height: 24px; border-radius: 50%;
+  border: 2px solid #fff6e0; background: #1f1a3d; color: #ffb400; font-weight: 700; font-size: 14px; line-height: 1; padding: 0;
+}
+html[data-game="crazy-eights"] .ep-tips::after { content: ''; position: absolute; inset: -9px; }
+html[data-game="crazy-eights"] .coach {
+  position: absolute; z-index: 4; left: 14px; right: 14px; bottom: 14px; margin: 0 auto; max-width: 410px; padding: 14px 18px 16px;
+  background: #fffdf5; border: 3px solid #1f1a3d; border-radius: 14px; box-shadow: 0 6px 0 #1f1a3d;
+}
+html[data-game="crazy-eights"] .coach-step { margin: 0; font: 400 1.1rem/1.2 var(--ep-title); }
+html[data-game="crazy-eights"] .coach-text { margin: 6px 0 12px; line-height: 1.4; font-weight: 500; }
+html[data-game="crazy-eights"] .coach-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+html[data-game="crazy-eights"] .coach-dots { color: var(--accent); font-size: .8rem; }
+
+html[data-game="crazy-eights"] .menu { max-width: none; }
+
+/* ---- title art ---- */
+html[data-game="crazy-eights"] .ep-hero { width: 100%; max-width: 460px; margin: 0 auto; }
+html[data-game="crazy-eights"] .ep-hero svg { display: block; width: 100%; height: auto; border: 3px solid #1f1a3d; border-radius: 14px; }
+html[data-game="crazy-eights"] .ep-hero .title { font-family: var(--ep-title); }
+@media (orientation: landscape) and (max-height: 520px) { html[data-game="crazy-eights"] .ep-hero { max-width: 320px; } }
+@media (prefers-reduced-motion: no-preference) { html[data-game="crazy-eights"] .ep-hero .march { animation: ep-step .48s ease-in-out 5 alternate; } }
+@keyframes ep-step { from { transform: none; } to { transform: translateY(-7px) rotate(2.5deg); } }
+
+/* ---- round board and results ---- */
+html[data-game="crazy-eights"] .ep-board { position: absolute; z-index: 3; inset: 26px 0 0; padding: 12px; overflow-y: auto; background: #fff6e0; }
+html[data-game="crazy-eights"] .ep-board > * { max-width: 620px; margin-inline: auto; }
+html[data-game="crazy-eights"] .ep-board h3 { font-size: 1.15rem; line-height: 1.2; }
+html[data-game="crazy-eights"] .ep-board p { margin-block: 4px 10px; font-weight: 500; line-height: 1.3; }
+html[data-game="crazy-eights"] .ep-left { display: flex; flex-direction: column; gap: 5px; }
+html[data-game="crazy-eights"] .ep-left .row { display: grid; grid-template-columns: minmax(0, 7.2em) minmax(0, 1fr) auto; align-items: center; gap: 4px 8px; padding: 5px 9px; background: #fffdf5; border: 2px solid #1f1a3d; border-radius: 9px; }
+html[data-game="crazy-eights"] .ep-left .row.won { background: #ffe08a; }
+html[data-game="crazy-eights"] .ep-left .cards { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; }
+html[data-game="crazy-eights"] .ep-left i { font-style: normal; font-size: .82rem; color: #3b355c; }
+html[data-game="crazy-eights"] .ep-left .pts { font: 400 1.05rem var(--ep-title); text-align: right; }
+html[data-game="crazy-eights"] .ep-left .sum { grid-column: 1 / 4; font-size: .82rem; font-weight: 600; color: #3b355c; margin-top: -3px; }
+html[data-game="crazy-eights"] .who { display: inline-block; border-left: 6px solid; padding-left: 6px; font-weight: 600; line-height: 1.15; overflow-wrap: break-word; min-width: 0; }
+html[data-game="crazy-eights"] .ep-mini { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; min-width: 19px; height: 28px; padding: 0 3px; border: 1.5px solid #1f1a3d; border-radius: 4px; background: #1f1a3d; color: #ffb400; }
+html[data-game="crazy-eights"] .ep-mini b { font: 400 .7rem/1 var(--ep-title); }
+html[data-game="crazy-eights"] .ep-mini b svg { display: block; width: 12px; height: 12px; }
+html[data-game="crazy-eights"] .ep-mini .ep-shape { width: 9px; }
+html[data-game="crazy-eights"] .ep-res { display: flex; flex-direction: column; gap: 14px; margin-top: 12px; }
+html[data-game="crazy-eights"] .ep-res table { width: 100%; border-collapse: collapse; }
+html[data-game="crazy-eights"] .ep-res :is(td, th) { padding: 6px 4px; text-align: center; border-bottom: 2px solid rgba(31, 26, 61, .15); font-size: .95rem; line-height: 1.15; }
+html[data-game="crazy-eights"] .ep-res th { font-size: .78rem; font-weight: 600; color: var(--dim); vertical-align: bottom; }
+html[data-game="crazy-eights"] .ep-res td { font-weight: 600; }
+html[data-game="crazy-eights"] .ep-res :is(td, th):first-child { text-align: left; width: 40%; }
+html[data-game="crazy-eights"] .ep-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 14px; }
+html[data-game="crazy-eights"] .ep-facts p { margin: 0; line-height: 1.3; font-weight: 500; font-size: .95rem; }
+html[data-game="crazy-eights"] .ep-facts b { display: block; font: 400 1rem/1.25 var(--ep-title); color: var(--accent); }
+html[data-game="crazy-eights"] .ep-res tr.won td { background: #ffe08a; }
+html[data-game="crazy-eights"] .ep-res h4 { margin: 0 0 6px; font-size: .95rem; font-weight: 600; color: var(--dim); }
+/* Seat colours are light; on the cream hand-over note the name needs more ink. */
+html[data-game="crazy-eights"] .curtain-big b { filter: brightness(.58) saturate(1.3); }

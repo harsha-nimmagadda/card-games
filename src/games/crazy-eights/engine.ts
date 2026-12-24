@@ -8,6 +8,7 @@ import { bool, isInt, isObj, pick } from '../util';
 import { botMove } from './bot';
 import {
   COLOR_META,
+  DECK_SIZE,
   cardColor,
   cardName,
   cardValue,
@@ -20,6 +21,7 @@ import {
   shuffledDeck,
   type CECard,
   type CardColor,
+  type CardValue,
 } from './cards';
 
 export type ScoringMode = 'single' | '500';
@@ -63,16 +65,45 @@ export type CEEvent =
       skipped?: Seat;
       penalty?: { seat: Seat; count: number };
     }
-  | { t: 'draw'; seat: Seat; count: number; playable?: boolean; stacked?: boolean }
+  /** Whether a drawn card could be played is private: it is never part of the event. */
+  | { t: 'draw'; seat: Seat; count: number; stacked?: boolean }
   | { t: 'pass'; seat: Seat }
   | { t: 'catch'; catcher: Seat; target: Seat; count: number }
   | { t: 'stalemate'; winner: Seat };
 
 export type CEPhase = 'play' | 'roundOver' | 'over';
 
+/**
+ * What everybody could conclude about a hand: whoever draws had no card of this colour or value and no eight; whoever
+ * changes the colour had nothing in the old one. People may hold back, so it is likely rather than certain.
+ * `fresh` = cards that joined the hand afterwards, about which nothing is known. Only public facts.
+ */
+export interface CELack {
+  color: CardColor;
+  value: CardValue | null;
+  /** No eights either. */
+  eights: boolean;
+  fresh: number;
+}
+
+/** Match statistics per seat, for the results. */
+export interface CEStats {
+  /** Cards others had to draw because of this player's cards. */
+  made: number[];
+  /** Longest run of cards played without drawing any. */
+  streak: number[];
+  catches: number[];
+  caught: number[];
+  eights: number[];
+  roundsWon: number[];
+  /** Scores after each round. */
+  history: number[][];
+}
+
 export interface CEState {
   names: string[];
-  hasHumans: boolean;
+  /** Seats that started as people: bots give them time to catch somebody. */
+  people: boolean[];
   hands: CECard[][];
   drawPile: CECard[];
   discard: CECard[];
@@ -80,10 +111,15 @@ export interface CEState {
   dir: 1 | -1;
   turn: Seat;
   drawnCard: CECard | null;
+  /** When that card was drawn. */
+  drawnAt: number;
   pendingDraw: number;
   pendingKind: 'draw2' | 'wild4' | null;
+  /** Who made the next player draw (stacking). */
+  pendingBy: Seat;
   catchable: Seat | null;
-  voidColors: CardColor[][];
+  catchAt: number;
+  lacks: CELack[][];
   scores: number[];
   round: number;
   roundWinner: Seat | null;
@@ -94,6 +130,9 @@ export interface CEState {
   last: CEEvent | null;
   moves: number;
   settings: CESettings;
+  stats: CEStats;
+  /** Current run of cards per seat (see CEStats.streak). */
+  runs: number[];
   rng: number;
 }
 
@@ -102,16 +141,19 @@ export interface CEView {
   hands: (CECard[] | number)[];
   drawCount: number;
   discardTop: CECard;
-  discardCount: number;
+  /** The played cards, oldest first: everybody saw them. */
+  pile: CECard[];
   currentColor: CardColor | null;
   dir: 1 | -1;
   turn: Seat;
-  canPlayDrawn: boolean;
+  /** The player on turn has drawn a card and may play or keep it. */
+  drew: boolean;
+  /** That card; null for everybody else. */
   drawnCard: CECard | null;
   pendingDraw: number;
   pendingKind: 'draw2' | 'wild4' | null;
   catchable: Seat | null;
-  voidColors: CardColor[][];
+  lacks: CELack[][];
   scores: number[];
   round: number;
   roundWinner: Seat | null;
@@ -120,10 +162,17 @@ export interface CEView {
   last: CEEvent | null;
   moves: number;
   settings: CESettings;
+  /** Only once the match is over. */
+  stats?: CEStats;
 }
 
-export const ROUND_OVER_MS = 5000;
-const TARGET_SCORE = 500;
+export const ROUND_OVER_MS = 9000;
+/** A drawn card that cannot be played is kept by itself after this long, so its owner can look at it. */
+export const DRAW_REST_MS = 1600;
+/** Time people get to notice a missing call before a bot catches, and before the next bot plays on. */
+export const CATCH_BOT_MS = 1300;
+export const CATCH_WAIT_MS = 2600;
+export const TARGET_SCORE = 500;
 
 export function nextSeat(seat: Seat, dir: 1 | -1, n: number): Seat {
   return (seat + dir + n) % n;
@@ -154,19 +203,29 @@ function drawFromPiles(
   return { drawn, drawPile: pile, discard: disc };
 }
 
-function addVoid(voidColors: CardColor[][], seat: Seat, color: CardColor | null): CardColor[][] {
-  if (!color || voidColors[seat]!.includes(color)) return voidColors;
-  const out = voidColors.map((v) => v.slice());
-  out[seat]!.push(color);
-  return out;
+/** `seat` got `count` cards nobody else has seen. */
+const gained = (lacks: CELack[][], seat: Seat, count: number): CELack[][] =>
+  lacks.map((l, i) => (i === seat && count > 0 ? l.map((e) => ({ ...e, fresh: e.fresh + count })) : l));
+
+/** `seat` played `card` and has `left` cards now. A card that contradicts what we knew must be one of the fresh ones. */
+function played(lacks: CELack[][], seat: Seat, card: CECard, left: number): CELack[][] {
+  return lacks.map((l, i) =>
+    i !== seat
+      ? l
+      : l
+          .map((e) => ((isWild(card) && e.eights) || cardColor(card) === e.color || cardValue(card) === e.value ? { ...e, fresh: e.fresh - 1 } : e))
+          .map((e) => ({ ...e, fresh: Math.min(e.fresh, left) }))
+          .filter((e) => e.fresh >= 0 && e.fresh < left),
+  );
 }
 
-function clearVoid(voidColors: CardColor[][], seat: Seat, color: CardColor | null): CardColor[][] {
-  if (!color || !voidColors[seat]!.includes(color)) return voidColors;
-  const out = voidColors.map((v) => v.slice());
-  out[seat] = out[seat]!.filter((c) => c !== color);
-  return out;
+/** `seat` could not (or did not want to) match the top card. */
+function lacking(lacks: CELack[][], seat: Seat, color: CardColor | null, value: CardValue | null, eights: boolean): CELack[][] {
+  if (!color) return lacks;
+  return lacks.map((l, i) => (i === seat ? [...l.filter((e) => e.color !== color || e.value !== value), { color, value, eights, fresh: 0 }].slice(-8) : l));
 }
+
+const bump = (a: number[], seat: Seat, by = 1): number[] => a.map((x, i) => (i === seat ? x + by : x));
 
 /** Check if `card` can legally be played on a normal turn (no active draw stack). */
 export function isNormalPlayable(
@@ -190,9 +249,7 @@ export function canPlayOnView(v: CEView, seat: Seat, card: CECard): boolean {
   if (v.phase !== 'play' || seat !== v.turn) return false;
   const hand = v.hands[seat];
   if (!Array.isArray(hand) || !hand.includes(card)) return false;
-  if (v.canPlayDrawn) {
-    if (v.drawnCard !== null && card !== v.drawnCard) return false;
-  }
+  if (v.drew && card !== v.drawnCard) return false;
   if (v.pendingDraw > 0) {
     if (v.pendingKind === 'draw2') return cardValue(card) === 'D';
     if (v.pendingKind === 'wild4') return card === 'W4';
@@ -218,12 +275,13 @@ export function canPlayCard(s: CEState, seat: Seat, card: CECard): boolean {
 
 function startRound(
   names: string[],
-  hasHumans: boolean,
+  people: boolean[],
   scores: number[],
   round: number,
   settings: CESettings,
   rng: SeededRng,
   moves: number,
+  stats: CEStats,
 ): CEState {
   const n = names.length;
   const deck = shuffledDeck(rng);
@@ -277,7 +335,7 @@ function startRound(
 
   return {
     names,
-    hasHumans,
+    people,
     hands,
     drawPile,
     discard,
@@ -285,10 +343,14 @@ function startRound(
     dir,
     turn,
     drawnCard: null,
+    drawnAt: 0,
     pendingDraw,
     pendingKind,
+    pendingBy: 0,
     catchable: null,
-    voidColors: Array.from({ length: n }, () => []),
+    catchAt: 0,
+    lacks: Array.from({ length: n }, () => []),
+
     scores: scores.slice(),
     round,
     roundWinner: null,
@@ -299,6 +361,8 @@ function startRound(
     last,
     moves,
     settings,
+    stats,
+    runs: names.map(() => 0),
     rng: rng.state(),
   };
 }
@@ -306,9 +370,9 @@ function startRound(
 export function init(players: PlayerInfo[], settings: CESettings, seed: number, _now = 0): CEState {
   const rng = makeRng(seed);
   const names = players.map((p) => p.name);
-  const hasHumans = players.some((p) => p.kind === 'human');
-  const scores = players.map(() => 0);
-  return startRound(names, hasHumans, scores, 1, settings, rng, 0);
+  const zero = () => players.map(() => 0);
+  const stats: CEStats = { made: zero(), streak: zero(), catches: zero(), caught: zero(), eights: zero(), roundsWon: zero(), history: [] };
+  return startRound(names, players.map((p) => p.kind === 'human'), zero(), 1, settings, rng, 0, stats);
 }
 
 function finishRound(s: CEState, winner: Seat, now: number, patch: Partial<CEState>): CEState {
@@ -319,11 +383,13 @@ function finishRound(s: CEState, winner: Seat, now: number, patch: Partial<CESta
   }
   const scores = s.scores.slice();
   scores[winner] = scores[winner]! + roundPoints;
+  const stats = patch.stats ?? s.stats;
   const matchOver = s.settings.scoring === 'single' || scores[winner]! >= TARGET_SCORE;
   return {
     ...s,
     ...patch,
     scores,
+    stats: { ...stats, roundsWon: bump(stats.roundsWon, winner), history: [...stats.history, scores] },
     roundWinner: winner,
     roundPoints,
     roundOverAt: now,
@@ -336,14 +402,15 @@ function finishRound(s: CEState, winner: Seat, now: number, patch: Partial<CESta
   };
 }
 
+const nextRound = (s: CEState): CEState => startRound(s.names, s.people, s.scores, s.round + 1, s.settings, makeRng(s.rng), s.moves + 1, s.stats);
+
 export function apply(s: CEState, seat: Seat, a: CEAction, now: number): CEState | null {
   const n = s.hands.length;
   if (seat < 0 || seat >= n) return null;
 
   if (a.t === 'next') {
     if (s.phase !== 'roundOver') return null;
-    const rng = makeRng(s.rng);
-    return startRound(s.names, s.hasHumans, s.scores, s.round + 1, s.settings, rng, s.moves + 1);
+    return nextRound(s);
   }
 
   if (s.phase !== 'play') return null;
@@ -360,6 +427,9 @@ export function apply(s: CEState, seat: Seat, a: CEAction, now: number): CEState
       drawPile: res.drawPile,
       discard: res.discard,
       catchable: null,
+      lacks: gained(s.lacks, a.target, res.drawn.length),
+      runs: s.runs.map((x, i) => (i === a.target ? 0 : x)),
+      stats: { ...s.stats, catches: bump(s.stats.catches, seat), caught: bump(s.stats.caught, a.target) },
       last: { t: 'catch', catcher: seat, target: a.target, count: res.drawn.length },
       moves: s.moves + 1,
       rng: rng.state(),
@@ -370,11 +440,11 @@ export function apply(s: CEState, seat: Seat, a: CEAction, now: number): CEState
 
   if (a.t === 'pass') {
     if (s.drawnCard === null) return null;
-    const voidColors = addVoid(s.voidColors, seat, s.currentColor);
     return {
       ...s,
       drawnCard: null,
-      voidColors,
+      // Whoever keeps the card most likely could not play it either.
+      lacks: s.lacks.map((l, i) => (i === seat && s.currentColor ? l.map((e, k) => (k === l.length - 1 ? { ...e, fresh: 0 } : e)) : l)),
       turn: nextSeat(seat, s.dir, n),
       last: { t: 'pass', seat },
       moves: s.moves + 1,
@@ -398,6 +468,9 @@ export function apply(s: CEState, seat: Seat, a: CEAction, now: number): CEState
         pendingKind: null,
         catchable: null,
         stalledPasses: 0,
+        lacks: gained(s.lacks, seat, res.drawn.length),
+        runs: s.runs.map((x, i) => (i === seat ? 0 : x)),
+        stats: { ...s.stats, made: bump(s.stats.made, s.pendingBy, res.drawn.length) },
         turn: nextSeat(seat, s.dir, n),
         last: { t: 'draw', seat, count: res.drawn.length, stacked: true },
         moves: s.moves + 1,
@@ -405,6 +478,8 @@ export function apply(s: CEState, seat: Seat, a: CEAction, now: number): CEState
       };
     }
 
+    const top = s.discard[s.discard.length - 1]!;
+    const topValue = isWild(top) ? null : cardValue(top);
     const res = drawFromPiles(s.drawPile, s.discard, 1, rng);
     if (res.drawn.length === 0) {
       const stalled = s.stalledPasses + 1;
@@ -432,7 +507,8 @@ export function apply(s: CEState, seat: Seat, a: CEAction, now: number): CEState
         drawPile: res.drawPile,
         discard: res.discard,
         catchable: null,
-        voidColors: addVoid(s.voidColors, seat, s.currentColor),
+        lacks: lacking(s.lacks, seat, s.currentColor, topValue, true),
+        runs: s.runs.map((x, i) => (i === seat ? 0 : x)),
         stalledPasses: stalled,
         turn: nextSeat(seat, s.dir, n),
         last: { t: 'draw', seat, count: 0 },
@@ -443,33 +519,19 @@ export function apply(s: CEState, seat: Seat, a: CEAction, now: number): CEState
 
     const card = res.drawn[0]!;
     hands[seat]!.push(card);
-    const top = res.discard[res.discard.length - 1]!;
-    const playable = isNormalPlayable(card, top, s.currentColor, hands[seat]!, s.settings.strictWild4);
-    if (playable) {
-      return {
-        ...s,
-        hands,
-        drawPile: res.drawPile,
-        discard: res.discard,
-        drawnCard: card,
-        catchable: null,
-        stalledPasses: 0,
-        last: { t: 'draw', seat, count: 1, playable: true },
-        moves: s.moves + 1,
-        rng: rng.state(),
-      };
-    }
+    // The turn stays here whether or not the card can be played: moving on at once would tell everybody.
     return {
       ...s,
       hands,
       drawPile: res.drawPile,
       discard: res.discard,
-      drawnCard: null,
+      drawnCard: card,
+      drawnAt: now,
       catchable: null,
-      voidColors: addVoid(s.voidColors, seat, s.currentColor),
+      lacks: gained(lacking(s.lacks, seat, s.currentColor, topValue, true), seat, 1),
+      runs: s.runs.map((x, i) => (i === seat ? 0 : x)),
       stalledPasses: 0,
-      turn: nextSeat(seat, s.dir, n),
-      last: { t: 'draw', seat, count: 1, playable: false },
+      last: { t: 'draw', seat, count: 1 },
       moves: s.moves + 1,
       rng: rng.state(),
     };
@@ -487,27 +549,45 @@ export function apply(s: CEState, seat: Seat, a: CEAction, now: number): CEState
   let drawPile = s.drawPile;
   let discard = [...s.discard, a.card];
   const rng = makeRng(s.rng);
-  const voidColors = wild ? s.voidColors : clearVoid(s.voidColors, seat, nextColor);
   const val = cardValue(a.card);
+  let lacks = played(s.lacks, seat, a.card, nextHand.length);
+  // Changing the colour gives away that nothing of the old one was left; an eight, that nothing else fitted.
+  const top = s.discard[s.discard.length - 1]!;
+  if (s.pendingDraw === 0 && s.drawnCard === null) {
+    if (wild) lacks = lacking(lacks, seat, s.currentColor, val === 'W' && !isWild(top) ? cardValue(top) : null, false);
+    else if (nextColor !== s.currentColor) lacks = lacking(lacks, seat, s.currentColor, null, false);
+  }
+  const runs = bump(s.runs, seat);
+  let stats: CEStats = {
+    ...s.stats,
+    streak: s.stats.streak.map((x, i) => (i === seat ? Math.max(x, runs[seat]!) : x)),
+    eights: wild ? bump(s.stats.eights, seat) : s.stats.eights,
+  };
+  const force = (victim: Seat, count: number): { seat: Seat; count: number } => {
+    const res = drawFromPiles(drawPile, discard, count, rng);
+    drawPile = res.drawPile;
+    discard = res.discard;
+    hands[victim]!.push(...res.drawn);
+    lacks = gained(lacks, victim, res.drawn.length);
+    runs[victim] = 0;
+    stats = { ...stats, made: bump(stats.made, seat, res.drawn.length) };
+    return { seat: victim, count: res.drawn.length };
+  };
 
   // Winning play!
   if (nextHand.length === 0) {
     let penalty: { seat: Seat; count: number } | undefined;
     if (val === 'D' || val === 'W4') {
-      const victim = nextSeat(seat, s.dir, n);
-      const count = s.pendingDraw + (val === 'W4' ? 4 : 2);
-      const res = drawFromPiles(drawPile, discard, count, rng);
-      drawPile = res.drawPile;
-      discard = res.discard;
-      hands[victim]!.push(...res.drawn);
-      penalty = { seat: victim, count: res.drawn.length };
+      penalty = force(nextSeat(seat, s.dir, n), s.pendingDraw + (val === 'W4' ? 4 : 2));
     }
     return finishRound(s, seat, now, {
       hands,
       drawPile,
       discard,
       currentColor: nextColor,
-      voidColors,
+      lacks,
+      runs,
+      stats,
       stalledPasses: 0,
       last: { t: 'play', seat, card: a.card, color: nextColor, penalty },
       rng: rng.state(),
@@ -545,26 +625,16 @@ export function apply(s: CEState, seat: Seat, a: CEAction, now: number): CEState
       pendingDraw += 2;
       pendingKind = 'draw2';
     } else {
-      const victim = turn;
-      const res = drawFromPiles(drawPile, discard, 2, rng);
-      drawPile = res.drawPile;
-      discard = res.discard;
-      hands[victim]!.push(...res.drawn);
-      penalty = { seat: victim, count: res.drawn.length };
-      turn = nextSeat(victim, dir, n);
+      penalty = force(turn, 2);
+      turn = nextSeat(turn, dir, n);
     }
   } else if (val === 'W4') {
     if (s.settings.stacking) {
       pendingDraw += 4;
       pendingKind = 'wild4';
     } else {
-      const victim = turn;
-      const res = drawFromPiles(drawPile, discard, 4, rng);
-      drawPile = res.drawPile;
-      discard = res.discard;
-      hands[victim]!.push(...res.drawn);
-      penalty = { seat: victim, count: res.drawn.length };
-      turn = nextSeat(victim, dir, n);
+      penalty = force(turn, 4);
+      turn = nextSeat(turn, dir, n);
     }
   }
 
@@ -579,8 +649,12 @@ export function apply(s: CEState, seat: Seat, a: CEAction, now: number): CEState
     drawnCard: null,
     pendingDraw,
     pendingKind,
+    pendingBy: seat,
     catchable,
-    voidColors,
+    catchAt: now,
+    lacks,
+    runs,
+    stats,
     stalledPasses: 0,
     last: {
       t: 'play',
@@ -598,9 +672,9 @@ export function apply(s: CEState, seat: Seat, a: CEAction, now: number): CEState
 
 export function tick(s: CEState, now: number): CEState | null {
   if (s.phase === 'roundOver' && now - s.roundOverAt >= ROUND_OVER_MS) {
-    const rng = makeRng(s.rng);
-    return startRound(s.names, s.hasHumans, s.scores, s.round + 1, s.settings, rng, s.moves + 1);
+    return nextRound(s);
   }
+  if (s.phase === 'play' && s.drawnCard !== null && now - s.drawnAt >= DRAW_REST_MS && !canPlayCard(s, s.turn, s.drawnCard)) return apply(s, s.turn, { t: 'pass' }, now);
   return null;
 }
 
@@ -612,16 +686,17 @@ export function view(s: CEState, seat: Seat | null): CEView {
     hands: s.hands.map((h, i) => (revealAll || seat === i ? h.slice() : h.length)),
     drawCount: s.drawPile.length,
     discardTop: s.discard[s.discard.length - 1]!,
-    discardCount: s.discard.length,
+    pile: s.discard.slice(),
     currentColor: s.currentColor,
     dir: s.dir,
     turn: s.turn,
-    canPlayDrawn: s.drawnCard !== null,
+    drew: s.drawnCard !== null,
     drawnCard: showDrawn ? s.drawnCard : null,
     pendingDraw: s.pendingDraw,
     pendingKind: s.pendingKind,
     catchable: s.catchable,
-    voidColors: s.voidColors.map((v) => v.slice()),
+    lacks: s.lacks.map((l) => l.map((e) => ({ ...e }))),
+
     scores: s.scores.slice(),
     round: s.round,
     roundWinner: s.roundWinner,
@@ -630,6 +705,7 @@ export function view(s: CEState, seat: Seat | null): CEView {
     last: s.last,
     moves: s.moves,
     settings: s.settings,
+    ...(s.phase === 'over' ? { stats: s.stats } : {}),
   };
 }
 
@@ -638,7 +714,7 @@ function parseEvent(x: unknown, n: number): CEEvent | null {
   if (x.t === 'flip') {
     if (!isCard(x.card)) return null;
     if (x.affected !== undefined && !isInt(x.affected, 0, n - 1)) return null;
-    if (x.drew !== undefined && !isInt(x.drew, 0, 108)) return null;
+    if (x.drew !== undefined && !isInt(x.drew, 0, DECK_SIZE)) return null;
     return x as unknown as CEEvent;
   }
   if (x.t === 'play') {
@@ -646,13 +722,13 @@ function parseEvent(x: unknown, n: number): CEEvent | null {
     if (x.calledLast !== undefined && typeof x.calledLast !== 'boolean') return null;
     if (x.skipped !== undefined && !isInt(x.skipped, 0, n - 1)) return null;
     if (x.penalty !== undefined) {
-      if (!isObj(x.penalty) || !isInt(x.penalty.seat, 0, n - 1) || !isInt(x.penalty.count, 0, 108)) return null;
+      if (!isObj(x.penalty) || !isInt(x.penalty.seat, 0, n - 1) || !isInt(x.penalty.count, 0, DECK_SIZE)) return null;
     }
     return x as unknown as CEEvent;
   }
   if (x.t === 'draw') {
-    if (!isInt(x.seat, 0, n - 1) || !isInt(x.count, 0, 108)) return null;
-    if (x.playable !== undefined && typeof x.playable !== 'boolean') return null;
+    if (!isInt(x.seat, 0, n - 1) || !isInt(x.count, 0, DECK_SIZE)) return null;
+    if (x.playable !== undefined) return null;
     if (x.stacked !== undefined && typeof x.stacked !== 'boolean') return null;
     return x as unknown as CEEvent;
   }
@@ -661,7 +737,7 @@ function parseEvent(x: unknown, n: number): CEEvent | null {
     return x as unknown as CEEvent;
   }
   if (x.t === 'catch') {
-    if (!isInt(x.catcher, 0, n - 1) || !isInt(x.target, 0, n - 1) || !isInt(x.count, 0, 108)) return null;
+    if (!isInt(x.catcher, 0, n - 1) || !isInt(x.target, 0, n - 1) || !isInt(x.count, 0, DECK_SIZE)) return null;
     return x as unknown as CEEvent;
   }
   if (x.t === 'stalemate') {
@@ -678,16 +754,16 @@ export function parseView(x: unknown): CEView | null {
     hands,
     drawCount,
     discardTop,
-    discardCount,
+    pile,
     currentColor,
     dir,
     turn,
-    canPlayDrawn,
+    drew,
     drawnCard,
     pendingDraw,
     pendingKind,
     catchable,
-    voidColors,
+    lacks,
     scores,
     round,
     roundWinner,
@@ -696,26 +772,27 @@ export function parseView(x: unknown): CEView | null {
     last,
     moves,
     settings,
+    stats,
   } = x;
 
   if (!Array.isArray(names) || names.length < 2 || names.length > 6) return null;
   const n = names.length;
   if (!names.every((s) => typeof s === 'string' && s.length <= 40)) return null;
   if (!Array.isArray(hands) || hands.length !== n) return null;
-  if (!hands.every((h) => isInt(h, 0, 108) || parseCards(h, 108) !== null)) return null;
-  if (!isInt(drawCount, 0, 108) || !isCard(discardTop) || !isInt(discardCount, 1, 108)) return null;
+  if (!hands.every((h) => isInt(h, 0, DECK_SIZE) || parseCards(h, DECK_SIZE) !== null)) return null;
+  if (!isInt(drawCount, 0, DECK_SIZE) || !isCard(discardTop) || parseCards(pile) === null || !(pile as CECard[]).length) return null;
   if (currentColor !== null && !isColor(currentColor)) return null;
   if (dir !== 1 && dir !== -1) return null;
   if (!isInt(turn, 0, n - 1)) return null;
-  if (typeof canPlayDrawn !== 'boolean') return null;
+  if (typeof drew !== 'boolean') return null;
   if (drawnCard !== null && !isCard(drawnCard)) return null;
-  if (!isInt(pendingDraw, 0, 108)) return null;
+  if (!isInt(pendingDraw, 0, DECK_SIZE)) return null;
   if (pendingKind !== null && pendingKind !== 'draw2' && pendingKind !== 'wild4') return null;
   if (catchable !== null && !isInt(catchable, 0, n - 1)) return null;
   if (
-    !Array.isArray(voidColors) ||
-    voidColors.length !== n ||
-    !voidColors.every((vc) => Array.isArray(vc) && vc.length <= 4 && vc.every(isColor))
+    !Array.isArray(lacks) ||
+    lacks.length !== n ||
+    !lacks.every((l) => Array.isArray(l) && l.length <= 8 && l.every((e) => isObj(e) && isColor(e.color) && (e.value === null || typeof e.value === 'string') && typeof e.eights === 'boolean' && isInt(e.fresh, 0, DECK_SIZE)))
   ) {
     return null;
   }
@@ -730,79 +807,76 @@ export function parseView(x: unknown): CEView | null {
   if (settings.scoring !== 'single' && settings.scoring !== '500') return null;
   if (typeof settings.strictWild4 !== 'boolean' || typeof settings.stacking !== 'boolean') return null;
 
+  if (stats !== undefined && !validStats(stats, n)) return null;
+
   return x as unknown as CEView;
+}
+
+function validStats(x: unknown, n: number): boolean {
+  if (!isObj(x)) return false;
+  const row = (a: unknown) => Array.isArray(a) && a.length === n && a.every((v) => isInt(v, 0, 1e6));
+  return [x.made, x.streak, x.catches, x.caught, x.eights, x.roundsWon].every(row) && Array.isArray(x.history) && x.history.length <= 1000 && x.history.every(row);
+}
+
+/** Why the round or match ended, in one line. */
+export function endReason(v: CEView): string {
+  const w = v.roundWinner;
+  if (w === null) return '';
+  const name = v.names[w]!;
+  const pts = (n: number) => `${n} ${n === 1 ? 'point' : 'points'}`;
+  const how =
+    v.last?.t === 'stalemate'
+      ? `Nobody could play and no cards were left to draw, so the smallest hand wins: ${name}.`
+      : v.phase === 'over' && v.settings.scoring === 'single'
+        ? `${name} got rid of every card first.`
+        : `${name} got rid of every card and scores ${pts(v.roundPoints)}.`;
+  if (v.settings.scoring === 'single') return `${how} The others were left with ${pts(v.roundPoints)}.`;
+  return v.phase === 'over' ? `${how} That makes ${pts(v.scores[w]!)}, and ${TARGET_SCORE} wins the match.` : how;
+}
+
+export function eventText(v: CEView): string | undefined {
+  const who = (s: Seat) => v.names[s] ?? `Player ${s + 1}`;
+  const e = v.last;
+  if (!e) return undefined;
+  switch (e.t) {
+    case 'flip': {
+      const base = `First card: ${cardName(e.card)}`;
+      if (e.affected === undefined) return base;
+      const val = cardValue(e.card);
+      return val === 'S' ? `The first card skips ${who(e.affected)}` : val === 'R' ? 'The first card turns the way round' : `The first card is a +2 for ${who(e.affected)}`;
+    }
+    case 'play': {
+      let t = `${who(e.seat)}: ${cardName(e.card)}${isWild(e.card) ? `, now ${COLOR_META[e.color].name}` : ''}`;
+      if (e.penalty) t += `. ${who(e.penalty.seat)} draws ${e.penalty.count}`;
+      else if (e.skipped !== undefined) t += `. ${who(e.skipped)} is skipped`;
+      if (e.calledLast) t += '. Last card!';
+      return t;
+    }
+    case 'draw':
+      return e.count === 0 ? `${who(e.seat)} cannot draw: no cards left` : e.stacked ? `${who(e.seat)} takes all ${e.count} cards` : `${who(e.seat)} draws a card`;
+    case 'pass':
+      return `${who(e.seat)} keeps the card`;
+    case 'catch':
+      return `${who(e.catcher)} catches ${who(e.target)}: no “Last card”, ${e.count} more cards`;
+    case 'stalemate':
+      return 'No cards left to draw';
+  }
 }
 
 export function summary(v: CEView): ViewSummary {
   const n = v.names.length;
   const scores = v.scores;
-  const who = (s: Seat) => v.names[s] ?? `P${s + 1}`;
-  let status: string | undefined;
+  const single = v.settings.scoring === 'single';
 
-  if (v.phase !== 'play' && v.roundWinner !== null) {
-    const wName = who(v.roundWinner);
-    status = v.phase === 'over'
-      ? `${wName} wins the match (+${v.roundPoints} pts)!`
-      : `${wName} wins round ${v.round} (+${v.roundPoints} pts)`;
-  } else if (v.last) {
-    const e = v.last;
-    if (e.t === 'flip') {
-      const base = `Flipped ${cardName(e.card)}`;
-      if (e.affected !== undefined) {
-        status = e.drew
-          ? `${base} — ${who(e.affected)} drew ${e.drew}`
-          : cardValue(e.card) === 'S'
-            ? `${base} — ${who(e.affected)} skipped`
-            : cardValue(e.card) === 'R'
-              ? `${base} — direction reversed`
-              : `${base} — +2 on ${who(e.affected)}`;
-      } else {
-        status = base;
-      }
-    } else if (e.t === 'play') {
-      const col = COLOR_META[e.color].name;
-      status = `${who(e.seat)} played ${cardName(e.card)}${isWild(e.card) ? ` (${col})` : ''}`;
-      if (e.calledLast) status += ' · Last card!';
-      if (e.skipped !== undefined) status += ` · ${who(e.skipped)} skipped`;
-      if (e.penalty) status += ` · ${who(e.penalty.seat)} drew ${e.penalty.count}`;
-    } else if (e.t === 'draw') {
-      status = e.count === 0
-        ? `${who(e.seat)} couldn't draw (deck empty)`
-        : e.stacked
-          ? `${who(e.seat)} drew ${e.count} penalty cards`
-          : e.playable
-            ? `${who(e.seat)} drew a playable card`
-            : `${who(e.seat)} drew 1 card`;
-    } else if (e.t === 'pass') {
-      status = `${who(e.seat)} kept the drawn card`;
-    } else if (e.t === 'catch') {
-      status = `${who(e.catcher)} caught ${who(e.target)}! (+${e.count} cards)`;
-    } else if (e.t === 'stalemate') {
-      status = `Deck exhausted — ${who(e.winner)} wins the round`;
-    }
-  }
-
-  if (v.phase === 'over') {
-    const winner = v.roundWinner ?? scores.indexOf(Math.max(...scores));
-    const winners = [winner];
+  if (v.phase !== 'play') {
+    const over = v.phase === 'over';
+    const winner = v.roundWinner ?? 0;
     return {
-      toAct: [],
+      toAct: over ? [] : Array.from({ length: n }, (_, i) => i),
       scores,
-      status,
-      outcome: {
-        winners,
-        text: `${who(winner)} wins${v.settings.scoring === '500' ? ` with ${scores[winner]} points` : ` (+${v.roundPoints} points)`}`,
-      },
-    };
-  }
-
-  if (v.phase === 'roundOver') {
-    return {
-      toAct: Array.from({ length: n }, (_, i) => i),
-      scores,
-      status,
-      outcome: null,
-      quiet: true,
+      status: over ? `${v.names[winner]} wins the match` : `${v.names[winner]} wins round ${v.round}`,
+      outcome: over ? { winners: [winner], text: endReason(v) } : null,
+      ...(over ? { lingerMs: 2200 } : { quiet: true }),
     };
   }
 
@@ -812,7 +886,10 @@ export function summary(v: CEView): ViewSummary {
       if (s !== v.turn && s !== v.catchable) toAct.push(s);
     }
   }
-  return { toAct, scores, status, outcome: null, turnSeat: v.turn, lingerMs: v.last?.t === 'draw' ? 1200 : undefined };
+  const e = v.last;
+  // Pass & play: time to see what the move did, and to catch somebody who forgot to call.
+  const lingerMs = v.catchable !== null ? CATCH_WAIT_MS + 200 : e?.t === 'pass' ? 500 : 1200;
+  return { toAct, ...(single ? {} : { scores }), status: eventText(v), outcome: null, turnSeat: v.turn, lingerMs };
 }
 
 export function parseAction(x: unknown): CEAction | null {
@@ -847,5 +924,5 @@ export const engine: GameEngine<CEState, CEAction, CEView, CESettings> = {
   parseView,
   summary,
   bot: botMove,
-  botDelayMs: 650,
+  botDelayMs: 850,
 };

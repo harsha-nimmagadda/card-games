@@ -1,3 +1,8 @@
+import '@fontsource/bowlby-one/latin-400.css';
+import '@fontsource/fredoka/latin-500.css';
+import '@fontsource/fredoka/latin-600.css';
+import '@fontsource/fredoka/latin-700.css';
+import './theme.css';
 import { h } from '../../ui/dom';
 import { segmented, toggle } from '../../ui/widgets';
 import { lazyUI } from '../lazyUI';
@@ -12,38 +17,31 @@ import {
   type CEView,
   type ScoringMode,
 } from './engine';
+import { renderHero } from './hero';
+import { renderResults } from './results';
 
-/** Home-card icon: fanned Ruby & Sky action cards with gold accent. viewBox 0 0 100 100. */
+/** Home-card icon: an eight in ink with the four colour shapes, under bunting. viewBox 0 0 100 100. */
 const icon = `
-  <g transform="rotate(-14 38 52)">
-    <rect x="16" y="20" width="42" height="60" rx="6" fill="#fdfcf7" stroke="#222" stroke-width="2"/>
-    <rect x="20" y="24" width="34" height="52" rx="4" fill="#d93a3a"/>
-    <text x="37" y="57" text-anchor="middle" font-family="Segoe UI,sans-serif" font-weight="900" font-size="22" fill="#fff" stroke="#111" stroke-width="1.4">+2</text>
-  </g>
-  <g transform="rotate(11 62 48)">
-    <rect x="40" y="18" width="42" height="60" rx="6" fill="#fdfcf7" stroke="#222" stroke-width="2"/>
-    <rect x="44" y="22" width="34" height="52" rx="4" fill="#2f7fd9"/>
-    <text x="61" y="57" text-anchor="middle" font-family="Segoe UI,sans-serif" font-weight="900" font-size="28" fill="#fff" stroke="#111" stroke-width="1.5">8</text>
-  </g>
-  <circle cx="50" cy="76" r="10" fill="#1f2533" stroke="#e8b64c" stroke-width="2"/>
-  <path d="M50 76 L50 67 A9 9 0 0 1 59 76 Z" fill="#2f7fd9"/>
-  <path d="M50 76 L59 76 A9 9 0 0 1 50 85 Z" fill="#3aa856"/>
-  <path d="M50 76 L50 85 A9 9 0 0 1 41 76 Z" fill="#f2b632"/>
-  <path d="M50 76 L41 76 A9 9 0 0 1 50 67 Z" fill="#d93a3a"/>`;
+  <rect x="4" y="4" width="92" height="92" rx="16" fill="#ffe7b0"/>
+  <path d="M8 10H28L18 25ZM30 10H50L40 25Z" fill="#ee4a40"/><path d="M30 10H50L40 25Z" fill="#ffb400"/><path d="M52 10H72L62 25Z" fill="#00897a"/><path d="M74 10H92L83 24Z" fill="#6a4cff"/>
+  <g transform="rotate(-9 50 58)"><rect x="27" y="27" width="46" height="63" rx="6" fill="#1f1a3d" stroke="#fffdf5" stroke-width="2"/>
+  <path d="M37 32L43 42H31Z" fill="#ee4a40"/><circle cx="63" cy="37" r="5" fill="#ffb400"/><rect x="32" y="75" width="10" height="10" fill="#00897a"/><path d="M57 78Q60 73 63 78T69 78V83Q66 88 63 83T57 83Z" fill="#6a4cff"/>
+  <circle cx="50" cy="51" r="7.500" fill="none" stroke="#fffdf5" stroke-width="6.500"/><circle cx="50" cy="66.500" r="8.500" fill="none" stroke="#fffdf5" stroke-width="7"/></g>`;
 
 const game: GameDef<CEState, CEAction, CEView, CESettings> = {
   id: 'crazy-eights',
   name: 'Crazy Eights',
-  blurb: 'Match colours or symbols, dodge draw penalties, and call Last card!',
+  blurb: 'Match the colour or the sign, make the others draw, and call your last card.',
   rules: [
-    'Each player starts with 7 cards. Match the top discard card by colour, number, or symbol — or play a Wild.',
-    'Wilds let you choose the active colour (Ruby, Sun, Leaf, or Sky).',
-    'Skip skips the next player; Reverse flips direction (acts as Skip with 2 players); Draw Two forces the next player to draw 2 and lose their turn.',
-    'With Strict +4 on, Wild +4 can only be played when you hold no card of the current colour.',
-    'With Stacking on, you can answer +2 with +2 (or +4 with +4) to pass the combined penalty along.',
-    'Can’t or don’t want to play? Draw 1 card. If it’s playable, you may play it right away or keep it and pass.',
-    'Tap "Last card!" before playing your second-to-last card — otherwise anyone can Catch! you for +2 cards before the next play or draw.',
-    'First out wins the round and scores the cards left in opponents’ hands (numbers face value, actions 20, Wilds 50).',
+    'Everybody starts with 7 cards. In turn, play a card that matches the top card in colour (coral triangle, amber circle, teal square, violet wave) or in number or sign.',
+    'All eights are wild: they fit on anything, and you choose the colour that goes on. The deck has eight of them; four also make the next player draw 4.',
+    'Skip (barrier): the next player misses a turn. Reverse (U-turn): the turn goes the other way round; with two players it works as a skip. +2: the next player draws 2 and misses a turn.',
+    'Nothing fits, or you would rather wait? Draw one card. If it fits you may play it at once or keep it.',
+    'Strict +4 (on by default): the eight +4 is only allowed when you have no card of the colour in play.',
+    'Stacking (off by default): answer a +2 with a +2, or a +4 with a +4, and the next player has to draw for all of them.',
+    'Two cards left? Press “Last card!” before you play one of them. If you forget, anybody may catch you until the next player has played or drawn, and you draw 2.',
+    'Whoever gets rid of every card first wins the round and scores what the others still hold: numbers their value, signs 20, eights 50. Play one round, or on until somebody has 500 points.',
+    'If no cards are left to draw and nobody can play, the smallest hand wins the round.',
   ],
   minPlayers: 2,
   maxPlayers: 6,
@@ -54,9 +52,9 @@ const game: GameDef<CEState, CEAction, CEView, CESettings> = {
     defaults: DEFAULT_SETTINGS,
     parse: parseSettings,
     summary: (s) => {
-      const parts = [s.scoring === '500' ? 'First to 500' : 'Single round'];
-      if (s.strictWild4) parts.push('Strict +4');
-      if (s.stacking) parts.push('Stacking');
+      const parts = [s.scoring === '500' ? 'First to 500 points' : 'One round'];
+      if (s.strictWild4) parts.push('strict +4');
+      if (s.stacking) parts.push('stacking');
       return parts.join(' · ');
     },
     form(get, set, disabled) {
@@ -64,10 +62,10 @@ const game: GameDef<CEState, CEAction, CEView, CESettings> = {
         'div',
         { class: 'settings-form' },
         segmented<ScoringMode>(
-          'Scoring',
+          'Match',
           [
-            { value: 'single', text: 'Single round', sub: 'First out wins' },
-            { value: '500', text: 'First to 500', sub: 'Points across rounds' },
+            { value: 'single', text: 'One round', sub: 'First out wins' },
+            { value: '500', text: 'To 500 points', sub: 'Several rounds' },
           ],
           () => get().scoring,
           (scoring) => set({ ...get(), scoring }),
@@ -80,19 +78,21 @@ const game: GameDef<CEState, CEAction, CEView, CESettings> = {
             'Strict +4',
             () => get().strictWild4,
             (strictWild4) => set({ ...get(), strictWild4 }),
-            { disabled, hint: 'Wild +4 only legal when holding no card of the current colour' },
+            { disabled, hint: 'Eight +4 only when you have no card of the colour in play' },
           ),
           toggle(
-            'Stack +2 / +4',
+            'Stacking',
             () => get().stacking,
             (stacking) => set({ ...get(), stacking }),
-            { disabled, hint: 'Answer +2 with +2 or +4 with +4 to pass the penalty' },
+            { disabled, hint: 'Answer a +2 with a +2, or a +4 with a +4, to pass it on' },
           ),
         ),
       );
     },
   },
   engine,
+  renderHero,
+  renderResults,
   createUI: lazyUI(() => import('./ui').then((m) => m.createUI)),
 };
 
