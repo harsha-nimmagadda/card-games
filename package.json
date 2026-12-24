@@ -19,6 +19,8 @@
   "dependencies": {
     "@fontsource/barlow-condensed": "^5.3.1",
     "@fontsource/khand": "^5.3.1",
+    "@fontsource/mukta": "^5.3.1",
+    "@fontsource/rozha-one": "^5.3.1",
     "@fontsource/sanchez": "^5.3.1",
     "@fontsource/yellowtail": "^5.3.1",
     "peerjs": "1.5.5"

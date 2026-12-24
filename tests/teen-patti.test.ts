@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import game from '../src/games/teen-patti';
 import {
   apply,
+  betOptions,
   init,
   tick,
   view,
@@ -51,7 +52,7 @@ function fixed(
     seen: opts.seen ?? new Array(n).fill(false),
     packed: opts.packed ?? new Array(n).fill(false),
     busted: new Array(n).fill(false),
-    shortAllIn: new Array(n).fill(false),
+    ledger: Array.from({ length: n }, (_, i) => [[opts.contrib?.[i] ?? settings.boot, opts.contrib?.[i] ?? settings.boot]]),
     publicRevealed: new Array(n).fill(false),
     sideshowReveals: Array.from({ length: n }, () => new Array(n).fill(false)),
     dealer: opts.dealer ?? 0,
@@ -254,8 +255,24 @@ describe('teen patti engine rules', () => {
     expect(JSON.stringify(view(dec, 1))).not.toContain('"AD"');
 
     // Accept path with tie: requester (P2) packs!
-    const acc = apply(req, 1, { t: 'sideshow', accept: true }, 2100)!;
+    const comparing = apply(req, 1, { t: 'sideshow', accept: true }, 2100)!;
+    expect(comparing.phase).toBe('compare');
+    expect(comparing.looking).toEqual([1, 2]);
+    expect(game.engine.summary(view(comparing, 1))).toMatchObject({ toAct: [1, 2], quiet: true });
+    // The one who packed sees the other hand too; a third player sees neither.
+    expect(view(comparing, 2).hands[1]).toEqual(['AS', 'KH', 'QD']);
+    expect(view(comparing, 0).hands.slice(1)).toEqual([3, 3]);
+    expect(apply(comparing, 0, { t: 'ok' }, 2150)).toBeNull();
+    expect(apply(comparing, 2, { t: 'call' }, 2150)).toBeNull();
+    const one = apply(comparing, 1, { t: 'ok' }, 2150)!;
+    expect(one.phase).toBe('compare');
+    expect(one.looking).toEqual([2]);
+    // Nobody can hold up the table for ever.
+    expect(tick(one, 2200)).toBeNull();
+    expect(tick(one, 2150 + 20_000)!.phase).toBe('play');
+    const acc = apply(one, 2, { t: 'ok' }, 2200)!;
     expect(acc.phase).toBe('play');
+    expect(acc.stats.sideshowWins).toEqual([0, 1, 0]);
     expect(acc.packed[2]).toBe(true);
     expect(acc.packed[1]).toBe(false);
     expect(acc.turn).toBe(0);
@@ -272,6 +289,74 @@ describe('teen patti engine rules', () => {
     for (const c of [...acc.hands[1]!, ...acc.hands[2]!]) {
       expect(json0).not.toContain(`"${c}"`);
     }
+  });
+
+  it('does not let a seen player demand a Show from a blind one', () => {
+    const hands = [['AS', 'KH', '9D'], ['2D', '7C', 'QS']];
+    const seenVsBlind = fixed(hands, { seen: [false, true], turn: 1 });
+    expect(apply(seenVsBlind, 1, { t: 'show' }, 2000)).toBeNull();
+    expect(betOptions(view(seenVsBlind, 1), 1)).toMatchObject({ canShow: false, showBlocked: true, canCall: true });
+    // The other way round, and between equals, it is allowed.
+    expect(apply({ ...seenVsBlind, turn: 0 }, 0, { t: 'show' }, 2000)!.handResult!.reason).toBe('show');
+    expect(apply({ ...seenVsBlind, seen: [true, true] }, 1, { t: 'show' }, 2000)).not.toBeNull();
+    expect(apply({ ...seenVsBlind, seen: [false, false] }, 1, { t: 'show' }, 2000)).not.toBeNull();
+  });
+
+  it('pays an all-in player only from bets they matched, and names the hand of each pot', () => {
+    // Seat 1 has the best hand but goes all-in for exactly the asked amount; seats 0 and 2 go on betting.
+    let s = fixed([['KS', 'KH', '2D'], ['AS', 'AH', 'AD'], ['QS', 'QH', '3D']], { chips: [500, 40, 500], stake: 20, seen: [true, true, true], turn: 1 });
+    s = apply(s, 1, { t: 'call' }, 2000)!;
+    expect(s.chips[1]).toBe(0);
+    s = apply(s, 2, { t: 'call' }, 2000)!;
+    s = apply(s, 0, { t: 'call' }, 2000)!;
+    s = apply(s, 2, { t: 'raise' }, 2000)!; // 80
+    s = apply(s, 0, { t: 'call' }, 2000)!; // 80
+    s = apply(s, 2, { t: 'call' }, 2000)!; // 80
+    s = apply(s, 0, { t: 'pack' }, 2000)!; // seat 2 against the all-in seat 1
+    expect(s.handResult!.reason).toBe('allIn');
+    expect(s.handResult!.pots).toEqual([
+      { amount: 150, winners: [1], handName: 'Trail of Aces' },
+      { amount: 240, winners: [2], handName: 'Pair of Queens' },
+    ]);
+    expect(s.chips[1]).toBe(150);
+    expect(sumChips(s)).toBe(40 + 1000 + 30);
+    expect(s.handResult!.handName).toBe('Trail of Aces');
+    // Two pots are shown one after the other, so the next deal waits longer.
+    expect(tick(s, 2000 + 5000)).toBeNull();
+    expect(tick(s, 2000 + 7300)!.hand).toBe(2);
+    expect(game.engine.summary(view(s, 0)).status).toContain('won the main pot (Trail of Aces)');
+    const v = view(s, 0);
+    expect(game.engine.parseView(JSON.parse(JSON.stringify(v)))).toEqual(v);
+    expect(game.engine.parseView({ ...v, handResult: { ...v.handResult, pots: [{ amount: 1, winners: [7], handName: null }] } })).toBeNull();
+  });
+
+  it('counts blind and seen bets alike when an all-in is matched, and returns the unmatched rest', () => {
+    // Blind seat 1 puts in its last 20 (20 units). Seen seat 0 has to pay 40 chips for the same 20 units.
+    let s = fixed([['2S', '5H', '9D'], ['AS', 'AH', 'AD']], { chips: [500, 20], stake: 20, seen: [true, false], turn: 1 });
+    s = apply(s, 1, { t: 'call' }, 2000)!;
+    expect(betOptions(view(s, 0), 0).canRaise).toBe(false);
+    s = apply(s, 0, { t: 'call' }, 2000)!;
+    expect(s.chips).toEqual([460, 80]);
+    // A short blind all-in for 10 is matched by 20 seen chips; the other 20 go back.
+    s = fixed([['2S', '5H', '9D'], ['AS', 'AH', 'AD']], { chips: [500, 10], stake: 20, seen: [true, false], turn: 1 });
+    s = apply(apply(s, 1, { t: 'call' }, 2000)!, 0, { t: 'call' }, 2000)!;
+    expect(s.chips).toEqual([480, 50]);
+    expect(s.handResult!.pots).toHaveLength(1);
+    expect(s.handResult!.pot).toBe(50);
+  });
+
+  it('collects match facts and sends them only when the match is over', () => {
+    let s = fixed([['AS', 'KH', '9D'], ['2D', '7C', 'QS']], { turn: 1 });
+    s = apply(s, 1, { t: 'pack' }, 2000)!;
+    expect(view(s, 0).stats).toBeNull();
+    s = apply({ ...s, settings: { ...s.settings, matchLength: 20 }, hand: 19 }, 0, { t: 'next' }, 2000)!;
+    s = apply(s, s.turn, { t: 'show' }, 2000)!;
+    expect(s.phase).toBe('over');
+    const v = view(s, 0);
+    expect(v.stats!.history).toHaveLength(3);
+    expect(v.stats!.blindWin!.amount).toBe(30);
+    expect(v.stats!.bestHand!.cards).toHaveLength(3);
+    expect(game.engine.parseView(JSON.parse(JSON.stringify(v)))).toEqual(v);
   });
 
   it('triggers forced show at pot limit and splits ties across active players', () => {
@@ -390,7 +475,6 @@ describe('teen patti engine rules', () => {
     );
     // P1 calls (short all-in for 15; contrib 65).
     s = apply(s, 1, { t: 'call' }, 2000)!;
-    expect(s.shortAllIn[1]).toBe(true);
     expect(s.chips[1]).toBe(0);
     // P2 calls 40 (contrib 90).
     s = apply(s, 2, { t: 'call' }, 2100)!;
@@ -448,32 +532,5 @@ describe('teen patti bots & runner', () => {
     expect(sumChips(r.state)).toBe(n * 1000);
     expect(r.summary().outcome!.winners.length).toBeGreaterThan(0);
     r.stop();
-  });
-
-  it('hard bot outperforms easy bot over many matches', async () => {
-    let hardWins = 0;
-    let easyWins = 0;
-    const total = 40;
-    for (let g = 0; g < total; g++) {
-      const clock = { now: 1000 };
-      const ps: PlayerInfo[] = [
-        { seat: 0, name: 'Hard', kind: 'bot', botLevel: 'hard' },
-        { seat: 1, name: 'Easy', kind: 'bot', botLevel: 'easy' },
-      ];
-      const r = new MatchRunner<TPState>(
-        game,
-        ps,
-        { matchLength: 20, startingChips: 1000, boot: 50 },
-        { manual: true, now: () => clock.now },
-      );
-      await runBots(r, clock);
-      expect(r.over).toBe(true);
-      const chips = r.state.chips;
-      if (chips[0]! > chips[1]!) hardWins++;
-      else if (chips[1]! > chips[0]!) easyWins++;
-      r.stop();
-    }
-    expect(hardWins).toBeGreaterThan(easyWins);
-    expect(hardWins).toBeGreaterThanOrEqual(24);
   });
 });

@@ -7,7 +7,13 @@ import { formatChips } from '../../cards/render';
 import type { Seat, ViewSummary } from '../types';
 import { bool, isInt, isIntArray, isObj } from '../util';
 
+/** How long each pot of a hand is shown (one after the other), and the pause before the next deal. */
+export const POT_SHOW_MS = 2300;
 export const HAND_OVER_MS = 5000;
+export const handOverMs = (res: TPHandResult | null): number => HAND_OVER_MS + POT_SHOW_MS * ((res?.pots.length ?? 1) - 1);
+/** After an accepted sideshow: how long the table waits when only bots compared, and for people who do not press Continue. */
+export const COMPARE_BOTS_MS = 2400;
+export const COMPARE_MAX_MS = 20_000;
 
 export type PotLimitSetting = 0 | 128 | 1024;
 export type MatchLengthSetting = 20 | 0;
@@ -38,7 +44,8 @@ export function parseSettings(x: unknown): TPSettings {
   return { startingChips, boot, potLimit, sideshow, matchLength };
 }
 
-export type TPPhase = 'play' | 'sideshow' | 'handOver' | 'over';
+/** 'compare': a sideshow was accepted, and the two players are looking at each other's cards. */
+export type TPPhase = 'play' | 'sideshow' | 'compare' | 'handOver' | 'over';
 
 export interface PendingSideshow {
   requester: Seat;
@@ -56,12 +63,36 @@ export type TPLastEvent =
   | { type: 'forcedShow'; reason: 'potLimit' | 'allIn'; winners: Seat[]; handName: string }
   | { type: 'foldWin'; winners: Seat[]; pot: number };
 
-export interface TPHandResult {
+export interface TPPot {
+  amount: number;
   winners: Seat[];
+  /** The winning hand; null when everyone else packed. */
+  handName: string | null;
+}
+
+export interface TPHandResult {
+  /** Everyone who won something. */
+  winners: Seat[];
+  /** Chips that were won (an unmatched bet that goes back to its owner is not counted). */
   pot: number;
   payouts: number[];
   reason: 'fold' | 'show' | 'potLimit' | 'allIn';
+  /** Name of the hand that won the main pot. */
   handName: string | null;
+  /** Main pot first; more than one after an all-in. */
+  pots: TPPot[];
+  /** Hand names of the players who showed. */
+  seatHands: (string | null)[];
+}
+
+export interface TPStats {
+  /** Chips per seat at the start and after every hand (thinned out in very long matches). */
+  history: number[][];
+  biggestPot: { seat: Seat; amount: number; hand: number; handName: string | null } | null;
+  /** Biggest pot won without ever looking at the cards. */
+  blindWin: { seat: Seat; amount: number; hand: number } | null;
+  bestHand: { seat: Seat; hand: number; cards: Card[]; name: string } | null;
+  sideshowWins: number[];
 }
 
 export interface TPState {
@@ -75,7 +106,18 @@ export interface TPState {
   seen: boolean[];
   packed: boolean[];
   busted: boolean[];
-  shortAllIn: boolean[];
+  /** Last thing each player did this hand, e.g. "Raised 40". */
+  acts: (string | null)[];
+  /**
+   * Every payment as [blind units, chips]. A seen player pays twice the chips for the same unit, so units are what make
+   * bets comparable: an all-in player competes for everyone's chips up to their own number of units.
+   */
+  ledger: [number, number][][];
+  humans: boolean[];
+  /** People still looking at a sideshow result. */
+  looking: Seat[];
+  compareAt: number;
+  stats: TPStats;
   publicRevealed: boolean[];
   sideshowReveals: boolean[][];
   dealer: Seat;
@@ -97,6 +139,8 @@ export type TPAction =
   | { t: 'raise' }
   | { t: 'show' }
   | { t: 'sideshow'; accept?: boolean }
+  /** Seen enough of the sideshow result. */
+  | { t: 'ok' }
   | { t: 'next' };
 
 export interface TPView {
@@ -115,10 +159,14 @@ export interface TPView {
   turn: Seat;
   phase: TPPhase;
   pendingSideshow: PendingSideshow | null;
+  looking: Seat[];
+  acts: (string | null)[];
   hand: number;
   handResult: TPHandResult | null;
   last: TPLastEvent | null;
   moves: number;
+  /** Only once the match is over. */
+  stats: TPStats | null;
 }
 
 export function activeSeats(s: { packed: readonly boolean[] }): Seat[] {
@@ -151,6 +199,8 @@ export interface BetOptions {
   canCall: boolean;
   canRaise: boolean;
   canShow: boolean;
+  /** Two players left, but the other one is blind and I am not. */
+  showBlocked: boolean;
   showAmt: number;
   sideshowTarget: Seat | null;
 }
@@ -166,8 +216,12 @@ export function betOptions(s: Pick<TPView, 'settings' | 'chips' | 'stake' | 'see
   const canActPlay = s.phase === 'play' && s.turn === seat && !s.packed[seat];
   const canSee = canActPlay && isBlind && myChips > 0;
   const canCall = canActPlay && myChips > 0;
-  const canRaise = canActPlay && myChips >= raiseAmt && s.stake * 2 <= maxStakeFor(s.settings);
-  const canShow = canActPlay && activeCount === 2 && myChips > 0;
+  // Raising against people who are all-in would only push chips back and forth.
+  const canRaise = canActPlay && myChips >= raiseAmt && s.stake * 2 <= maxStakeFor(s.settings) && act.some((o) => o !== seat && s.chips[o]! > 0);
+  const lastTwo = canActPlay && activeCount === 2 && myChips > 0;
+  // A seen player may not demand a Show from somebody who is still playing blind.
+  const showBlocked = lastTwo && !isBlind && act.some((o) => o !== seat && !s.seen[o]);
+  const canShow = lastTwo && !showBlocked;
   let sideshowTarget: Seat | null = null;
   if (canActPlay && s.settings.sideshow && activeCount > 2 && !isBlind && myChips > 0) {
     const prev = prevActiveSeat(s, seat);
@@ -182,6 +236,7 @@ export function betOptions(s: Pick<TPView, 'settings' | 'chips' | 'stake' | 'see
     canCall,
     canRaise,
     canShow,
+    showBlocked,
     showAmt: callAmt,
     sideshowTarget,
   };
@@ -212,10 +267,13 @@ export function view(s: TPState, seat: Seat | null): TPView {
     turn: s.turn,
     phase: s.phase,
     pendingSideshow: s.pendingSideshow,
+    looking: s.looking,
+    acts: s.acts,
     hand: s.hand,
     handResult: s.handResult,
     last: s.last,
     moves: s.moves,
+    stats: s.phase === 'over' ? s.stats : null,
   };
 }
 
@@ -285,6 +343,43 @@ function isValidLast(x: unknown, n: number): x is TPLastEvent {
   }
 }
 
+const optName = (x: unknown): boolean => x === null || (typeof x === 'string' && x.length <= 80);
+const seatList = (x: unknown, n: number): x is number[] => isIntArray(x, null, 0, n - 1) && x.length <= n;
+
+function isValidResult(x: unknown, n: number): x is TPHandResult {
+  if (!isObj(x)) return false;
+  return (
+    seatList(x.winners, n) &&
+    x.winners.length >= 1 &&
+    isInt(x.pot, 0, 1e9) &&
+    isIntArray(x.payouts, n, 0, 1e9) &&
+    (x.reason === 'fold' || x.reason === 'show' || x.reason === 'potLimit' || x.reason === 'allIn') &&
+    optName(x.handName) &&
+    Array.isArray(x.pots) &&
+    x.pots.length >= 1 &&
+    x.pots.length <= n &&
+    x.pots.every((p) => isObj(p) && isInt(p.amount, 0, 1e9) && seatList(p.winners, n) && p.winners.length >= 1 && optName(p.handName)) &&
+    Array.isArray(x.seatHands) &&
+    x.seatHands.length === n &&
+    x.seatHands.every(optName)
+  );
+}
+
+function isValidStats(x: unknown, n: number): x is TPStats {
+  if (!isObj(x) || !Array.isArray(x.history) || x.history.length > 1000) return false;
+  if (!x.history.every((row) => isIntArray(row, n, 0, 1e9)) || !isIntArray(x.sideshowWins, n, 0, 1e6)) return false;
+  const who = (o: unknown): o is Record<string, unknown> => isObj(o) && isInt(o.seat, 0, n - 1) && isInt(o.hand, 1, 1e6);
+  const { biggestPot: big, blindWin: blind, bestHand: best } = x;
+  if (big !== null && !(who(big) && isInt(big.amount, 0, 1e9) && optName(big.handName))) return false;
+  if (blind !== null && !(who(blind) && isInt(blind.amount, 0, 1e9))) return false;
+  if (best !== null) {
+    if (!who(best) || typeof best.name !== 'string' || best.name.length > 80) return false;
+    const cards = parseCards(best.cards, 3);
+    if (!cards || cards.length !== 3 || cards.some(isJoker)) return false;
+  }
+  return true;
+}
+
 export function parseView(x: unknown): TPView | null {
   if (!isObj(x)) return null;
   const {
@@ -315,7 +410,7 @@ export function parseView(x: unknown): TPView | null {
   if (!isIntArray(chips, n, 0, 1e9) || !isIntArray(contrib, n, 0, 1e9)) return null;
   if (!isInt(pot, 0, 1e9) || !isInt(stake, 1, 1e9) || !isInt(hand, 1, 1e6) || !isInt(moves, 0, 1e9)) return null;
   if (!isInt(dealer, 0, n - 1) || !isInt(turn, 0, n - 1)) return null;
-  if (phase !== 'play' && phase !== 'sideshow' && phase !== 'handOver' && phase !== 'over') return null;
+  if (phase !== 'play' && phase !== 'sideshow' && phase !== 'compare' && phase !== 'handOver' && phase !== 'over') return null;
   if (!isBoolArr(seen, n) || !isBoolArr(packed, n) || !isBoolArr(busted, n) || !isBoolArr(publicRevealed, n)) return null;
   if (!Array.isArray(hands) || hands.length !== n) return null;
   for (const h of hands) {
@@ -328,22 +423,10 @@ export function parseView(x: unknown): TPView | null {
     if (!isInt(pendingSideshow.requester, 0, n - 1) || !isInt(pendingSideshow.target, 0, n - 1)) return null;
     if (pendingSideshow.requester === pendingSideshow.target) return null;
   }
-  if (handResult !== null) {
-    if (!isObj(handResult)) return null;
-    if (
-      !isIntArray(handResult.winners, null, 0, n - 1) ||
-      handResult.winners.length < 1 ||
-      !isInt(handResult.pot, 0, 1e9) ||
-      !isIntArray(handResult.payouts, n, 0, 1e9) ||
-      (handResult.reason !== 'fold' &&
-        handResult.reason !== 'show' &&
-        handResult.reason !== 'potLimit' &&
-        handResult.reason !== 'allIn') ||
-      (handResult.handName !== null && (typeof handResult.handName !== 'string' || handResult.handName.length > 80))
-    ) {
-      return null;
-    }
-  }
+  if (!seatList(x.looking, n)) return null;
+  if (!Array.isArray(x.acts) || x.acts.length !== n || !x.acts.every(optName)) return null;
+  if (handResult !== null && !isValidResult(handResult, n)) return null;
+  if (x.stats !== null && !isValidStats(x.stats, n)) return null;
   if (last !== null && !isValidLast(last, n)) return null;
   return x as unknown as TPView;
 }
@@ -364,17 +447,18 @@ export function formatEventStatus(v: TPView): string | undefined {
       return `${nm(e.seat)}: ${kind} ${formatChips(e.amount)}${e.allIn ? ' (All-in)' : ''}`;
     }
     case 'sideshowReq':
-      return `${nm(e.seat)} bet ${formatChips(e.amount)} & asked ${nm(e.target)} for sideshow`;
+      return `${nm(e.seat)} paid ${formatChips(e.amount)} and asks ${nm(e.target)} for a sideshow`;
     case 'sideshowRes':
-      return e.accepted
-        ? `Sideshow: ${nm(e.loser!)} packed`
-        : `${nm(e.target)} declined sideshow`;
+      return e.accepted ? `Sideshow: ${nm(e.loser!)} packed` : `${nm(e.target)} declined the sideshow`;
     case 'show':
-      return `${nm(e.seat)} called Show · ${e.winners.map(nm).join(' & ')} won (${e.handName})`;
-    case 'forcedShow':
-      return `${e.reason === 'potLimit' ? 'Pot limit!' : 'All-in!'} ${e.winners.map(nm).join(' & ')} won (${e.handName})`;
+    case 'forcedShow': {
+      const why = e.type === 'show' ? `${nm(e.seat)} asked for a Show` : e.reason === 'potLimit' ? 'Pot limit reached' : 'All in';
+      const pots = v.handResult?.pots ?? [];
+      const main = pots[0]?.winners ?? e.winners;
+      return `${why}: ${main.map(nm).join(' & ')} won${pots.length > 1 ? ' the main pot' : ''} (${e.handName})`;
+    }
     case 'foldWin':
-      return `${e.winners.map(nm).join(' & ')} won ${formatChips(e.pot)}`;
+      return `${e.winners.map(nm).join(' & ')} won ${formatChips(e.pot)}, everyone else packed`;
   }
 }
 
@@ -390,6 +474,7 @@ export function summary(v: TPView): ViewSummary {
       toAct: [],
       scores,
       status,
+      lingerMs: v.handResult?.reason === 'fold' ? 2600 : handOverMs(v.handResult),
       outcome: {
         winners,
         text: `${winNames} ${winners.length > 1 ? 'tie' : 'wins'} with ${formatChips(best)} chips after ${v.hand} hand${v.hand === 1 ? '' : 's'}`,
@@ -405,10 +490,13 @@ export function summary(v: TPView): ViewSummary {
       quiet: true,
     };
   }
+  if (v.phase === 'compare') return { toAct: v.looking, scores, status, outcome: null, quiet: true };
   return {
     toAct: [v.turn],
     scores,
     status,
     outcome: null,
+    // Pass & play: a moment to see the bet land before the hand-off (after a sideshow result, Continue was already pressed).
+    lingerMs: v.last?.type === 'sideshowRes' && v.last.accepted ? undefined : 800,
   };
 }

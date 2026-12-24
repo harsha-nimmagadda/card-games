@@ -1,3 +1,8 @@
+import '@fontsource/rozha-one/latin-400.css';
+import '@fontsource/mukta/latin-500.css';
+import '@fontsource/mukta/latin-600.css';
+import '@fontsource/mukta/latin-700.css';
+import './theme.css';
 import { h } from '../../ui/dom';
 import { segmented, toggle } from '../../ui/widgets';
 import { lazyUI } from '../lazyUI';
@@ -13,29 +18,31 @@ import {
   type TPState,
   type TPView,
 } from './engine';
+import { renderHero } from './hero';
+import { renderResults } from './results';
 
-/** Home-card icon: three fanned Ace cards with a gold chip accent. viewBox 0 0 100 100. */
+/** Home-card icon: a lamp in front of a rangoli. viewBox 0 0 100 100. */
 const icon = `
-  <rect x="14" y="22" width="36" height="52" rx="4" fill="#fdfcf7" stroke="#222" stroke-width="1.8" transform="rotate(-16 32 48)"/>
-  <text x="20" y="38" font-family="Georgia,serif" font-weight="700" font-size="13" fill="#161616" transform="rotate(-16 32 48)">A</text>
-  <rect x="32" y="16" width="36" height="52" rx="4" fill="#fdfcf7" stroke="#222" stroke-width="1.8"/>
-  <text x="38" y="32" font-family="Georgia,serif" font-weight="700" font-size="13" fill="#c8102e">A</text>
-  <rect x="50" y="22" width="36" height="52" rx="4" fill="#fdfcf7" stroke="#222" stroke-width="1.8" transform="rotate(16 68 48)"/>
-  <text x="56" y="38" font-family="Georgia,serif" font-weight="700" font-size="13" fill="#161616" transform="rotate(16 68 48)">A</text>
-  <circle cx="50" cy="73" r="14" fill="#e8b64c" stroke="#7a5a00" stroke-width="2"/>
-  <circle cx="50" cy="73" r="9.5" fill="none" stroke="#fff7e0" stroke-width="1.8" stroke-dasharray="4 3"/>`;
+  <rect x="4" y="4" width="92" height="92" rx="16" fill="#3a0f3d"/>
+  <path d="M77.0 46.0Q83.3 39.2 91.0 46.0Q83.3 52.8 77.0 46.0M74.9 56.3Q83.4 52.5 87.9 61.7Q78.2 65.0 74.9 56.3M69.1 65.1Q78.3 64.8 79.0 75.0Q68.8 74.3 69.1 65.1M60.3 70.9Q69.0 74.2 65.7 83.9Q56.5 79.4 60.3 70.9M50.0 73.0Q56.8 79.3 50.0 87.0Q43.2 79.3 50.0 73.0M39.7 70.9Q43.5 79.4 34.3 83.9Q31.0 74.2 39.7 70.9M30.9 65.1Q31.2 74.3 21.0 75.0Q21.7 64.8 30.9 65.1M25.1 56.3Q21.8 65.0 12.1 61.7Q16.6 52.5 25.1 56.3M23.0 46.0Q16.7 52.8 9.0 46.0Q16.7 39.2 23.0 46.0M25.1 35.7Q16.6 39.5 12.1 30.3Q21.8 27.0 25.1 35.7M30.9 26.9Q21.7 27.2 21.0 17.0Q31.2 17.7 30.9 26.9M39.7 21.1Q31.0 17.8 34.3 8.1Q43.5 12.6 39.7 21.1M50.0 19.0Q43.2 12.7 50.0 5.0Q56.8 12.7 50.0 19.0M60.3 21.1Q56.5 12.6 65.7 8.1Q69.0 17.8 60.3 21.1M69.1 26.9Q68.8 17.7 79.0 17.0Q78.3 27.2 69.1 26.9M74.9 35.7Q78.2 27.0 87.9 30.3Q83.4 39.5 74.9 35.7" fill="#d9366f"/>
+  <path d="M63.5 49.6Q71.5 45.8 78.0 53.5Q68.5 56.9 63.5 49.6M59.9 55.9Q68.7 56.6 70.5 66.5Q60.6 64.7 59.9 55.9M53.6 59.5Q60.9 64.5 57.5 74.0Q49.8 67.5 53.6 59.5M46.4 59.5Q50.2 67.5 42.5 74.0Q39.1 64.5 46.4 59.5M40.1 55.9Q39.4 64.7 29.5 66.5Q31.3 56.6 40.1 55.9M36.5 49.6Q31.5 56.9 22.0 53.5Q28.5 45.8 36.5 49.6M36.5 42.4Q28.5 46.2 22.0 38.5Q31.5 35.1 36.5 42.4M40.1 36.1Q31.3 35.4 29.5 25.5Q39.4 27.3 40.1 36.1M46.4 32.5Q39.1 27.5 42.5 18.0Q50.2 24.5 46.4 32.5M53.6 32.5Q49.8 24.5 57.5 18.0Q60.9 27.5 53.6 32.5M59.9 36.1Q60.6 27.3 70.5 25.5Q68.7 35.4 59.9 36.1M63.5 42.4Q68.5 35.1 78.0 38.5Q71.5 46.2 63.5 42.4" fill="#f59e0b"/>
+  <path d="M50 18Q68 46 50 60Q32 46 50 18Z" fill="#ff8a1f"/><path d="M50 30Q61 48 50 59Q39 48 50 30Z" fill="#ffd166"/>
+  <path d="M20 58Q30 88 50 88Q70 88 80 58Q50 72 20 58Z" fill="#b4532a"/><path d="M20 58Q50 72 80 58" fill="none" stroke="#dd8350" stroke-width="4" stroke-linecap="round"/>
+  <g fill="#fff4dc"><circle cx="50" cy="78" r="2.4"/><circle cx="38" cy="75" r="2.4"/><circle cx="62" cy="75" r="2.4"/></g>`;
 
 const game: GameDef<TPState, TPAction, TPView, TPSettings> = {
   id: 'teen-patti',
   name: 'Teen Patti',
   blurb: 'Three-card Indian poker: play blind or seen, bluff, and call Show or Sideshow.',
   rules: [
-    'Everyone antes the boot and gets 3 cards face down. Play starts left of the dealer.',
-    'Play Blind (half stake) or tap See cards to view your hand and play Chaal (full stake).',
-    'Betting: Blind pays 1× stake (or 2× to raise). Seen pays 2× stake (or 4× to raise).',
-    'Show: when only 2 players remain, either may pay a call for a Show — higher hand wins (ties go to the opponent).',
-    'Sideshow: if enabled and 3+ remain, a Seen player may call & challenge the previous Seen player privately; lower hand packs (ties pack requester).',
-    'Hand ranks (high to low): Trail (AAA–222), Pure Sequence, Sequence (A-K-Q > A-2-3 > K-Q-J…), Color, Pair, High Card.',
+    'Everyone pays the boot and gets 3 cards face down. Play starts left of the dealer; most chips at the end wins.',
+    'Play blind without looking, or look at your cards first. Once you have looked you pay double: Blind costs 1× the stake, Chaal (seen) costs 2×.',
+    'Raise pays twice as much and doubles the stake for everyone. Pack gives up the hand.',
+    'Show: with 2 players left, pay your bet to compare cards. On a tie the player who did not ask wins. If you have looked, you cannot ask for a Show while the other player is still blind.',
+    'Sideshow (if on, 3 or more players): a seen player may pay and ask the player before them, if also seen, to compare in private. They may decline. The lower hand packs; on a tie the one who asked packs.',
+    'When the pot reaches the pot limit, everyone still in shows their cards.',
+    'An all-in player can only win bets they matched; the others play on for a side pot.',
+    'Hands, high to low: Trail (three alike), Pure Sequence, Sequence (A-K-Q, then A-2-3, then K-Q-J…), Color, Pair, High Card.',
   ],
   minPlayers: 2,
   maxPlayers: 6,
@@ -100,13 +107,15 @@ const game: GameDef<TPState, TPAction, TPView, TPSettings> = {
           'Allow Sideshow',
           () => get().sideshow,
           (v) => set({ ...get(), sideshow: v }),
-          { disabled, hint: 'Seen players can privately compare with the previous seen player' },
+          { disabled, hint: 'Compare in private with the player before you' },
         ),
       );
     },
   },
   engine,
   createUI: lazyUI(() => import('./ui').then((m) => m.createUI)),
+  renderHero,
+  renderResults,
 };
 
 export default game;

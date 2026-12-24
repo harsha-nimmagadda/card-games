@@ -2,6 +2,7 @@
  * Teen Patti game engine. Pure, deterministic, no DOM.
  */
 import { draw, shuffledDeck, type Card } from '../../cards/deck';
+import { formatChips } from '../../cards/render';
 import { makeRng } from '../rng';
 import type { GameEngine, PlayerInfo, Seat } from '../types';
 import { isObj } from '../util';
@@ -9,7 +10,9 @@ import { botMove } from './bot';
 import {
   activeSeats,
   betOptions,
-  HAND_OVER_MS,
+  COMPARE_BOTS_MS,
+  COMPARE_MAX_MS,
+  handOverMs,
   parseSettings,
   parseView,
   summary,
@@ -17,8 +20,10 @@ import {
   type TPAction,
   type TPHandResult,
   type TPLastEvent,
+  type TPPot,
   type TPSettings,
   type TPState,
+  type TPStats,
   type TPView,
 } from './model';
 import { compareHands, evaluateHand } from './ranking';
@@ -59,90 +64,86 @@ function bestHands(contenders: readonly Seat[], hands: readonly Card[][]): Seat[
   return winners;
 }
 
-function distributePot(
-  contrib: readonly number[],
-  packed: readonly boolean[],
-  shortAllIn: readonly boolean[],
-  hands: readonly Card[][],
-  dealer: Seat,
-  tieOverrideWinner: Seat | null,
-): { payouts: number[]; winners: Seat[] } {
-  const n = contrib.length;
-  const active = activeSeats({ packed });
+/** Chips a player paid for their first `units` blind units. */
+function chipsUpTo(paid: readonly (readonly [number, number])[], units: number): number {
+  let chips = 0;
+  let left = units;
+  for (const [u, c] of paid) {
+    if (left >= u) chips += c;
+    else return Math.floor(chips + (c * left) / u);
+    left -= u;
+  }
+  return chips;
+}
+
+export const unitsOf = (paid: readonly (readonly [number, number])[]): number => paid.reduce((a, [u]) => a + u, 0);
+
+/**
+ * Splits the chips. Everyone still in competes for the whole pot, except that an all-in player only competes for bets up
+ * to their own number of blind units; what goes beyond is a side pot between the others.
+ */
+function distributePot(s: TPState, tieOverrideWinner: Seat | null): { payouts: number[]; pots: TPPot[] } {
+  const n = s.names.length;
+  const active = activeSeats(s);
   const payouts = new Array<number>(n).fill(0);
-  const totalPot = contrib.reduce((a, b) => a + b, 0);
-
-  const orderClockwise = (seats: Seat[]): Seat[] =>
-    seats.slice().sort((a, b) => ((a - dealer - 1 + n) % n) - ((b - dealer - 1 + n) % n));
-
-  const awardSlice = (slice: number, tierWinners: Seat[]) => {
-    if (slice <= 0 || tierWinners.length === 0) return;
-    const ordered = orderClockwise(tierWinners);
-    const each = Math.floor(slice / ordered.length);
-    const odd = slice % ordered.length;
-    ordered.forEach((s, idx) => {
-      payouts[s] = payouts[s]! + each + (idx < odd ? 1 : 0);
-    });
-  };
-
   if (active.length === 1) {
     const sole = active[0]!;
-    payouts[sole] = totalPot;
-    return { payouts, winners: [sole] };
+    payouts[sole] = s.pot;
+    return { payouts, pots: [{ amount: s.pot, winners: [sole], handName: null }] };
   }
-
-  // In Teen Patti, blind vs seen players naturally contribute different amounts (S vs 2S),
-  // so unless someone went short all-in (couldn't cover the required bet), all active players
-  // compete for the entire pot.
-  const anyShortAllIn = active.some((s) => shortAllIn[s]);
-  if (!anyShortAllIn) {
-    let tierWinners = bestHands(active, hands);
-    if (tieOverrideWinner !== null && tierWinners.length > 1 && tierWinners.includes(tieOverrideWinner)) {
-      tierWinners = [tieOverrideWinner];
-    }
-    awardSlice(totalPot, tierWinners);
-    return { payouts, winners: tierWinners.slice().sort((a, b) => a - b) };
-  }
-
-  const rem = contrib.slice();
-  // Non-short active players are uncapped (eligible up to max contribution); short all-in players are capped at their contrib.
-  const maxActiveContrib = Math.max(...active.map((s) => contrib[s]!));
-  const capOf = (s: Seat) => (shortAllIn[s] ? contrib[s]! : maxActiveContrib);
-  const levels = Array.from(new Set(active.map(capOf).filter((c) => c > 0))).sort((a, b) => a - b);
-  const winnerSet = new Set<Seat>();
-  let prev = 0;
-
-  for (const lvl of levels) {
-    let slice = 0;
+  const cap = (i: Seat) => (s.chips[i] === 0 ? unitsOf(s.ledger[i]!) : Infinity);
+  const levels = [...new Set(active.map(cap))].sort((a, b) => a - b);
+  const pots: TPPot[] = [];
+  const done = new Array<number>(n).fill(0);
+  levels.forEach((lvl, k) => {
+    // Chips of packed players beyond every all-in go to the last pot.
+    const upTo = k === levels.length - 1 ? Infinity : lvl;
+    let amount = 0;
+    const from: Seat[] = [];
     for (let i = 0; i < n; i++) {
-      const take = Math.min(rem[i]!, lvl - prev);
-      slice += take;
-      rem[i] = rem[i]! - take;
+      const c = chipsUpTo(s.ledger[i]!, upTo) - done[i]!;
+      if (c <= 0) continue;
+      amount += c;
+      from.push(i);
+      done[i] = done[i]! + c;
     }
-    const contenders = active.filter((s) => capOf(s) >= lvl);
-    let tierWinners = bestHands(contenders, hands);
-    if (tieOverrideWinner !== null && tierWinners.length > 1 && tierWinners.includes(tieOverrideWinner)) {
-      tierWinners = [tieOverrideWinner];
+    if (amount === 0) return;
+    const contenders = active.filter((i) => cap(i) >= lvl);
+    if (contenders.length === 1 && from.length === 1 && from[0] === contenders[0]) {
+      payouts[from[0]!] = payouts[from[0]!]! + amount; // nobody matched it: it simply goes back
+      return;
     }
-    if (contenders.length > 1) {
-      for (const w of tierWinners) winnerSet.add(w);
-    }
-    awardSlice(slice, tierWinners);
-    prev = lvl;
-  }
+    let winners = bestHands(contenders, s.hands);
+    if (tieOverrideWinner !== null && winners.length > 1 && winners.includes(tieOverrideWinner)) winners = [tieOverrideWinner];
+    const ordered = winners.slice().sort((a, b) => ((a - s.dealer - 1 + n) % n) - ((b - s.dealer - 1 + n) % n));
+    const each = Math.floor(amount / ordered.length);
+    ordered.forEach((w, i) => (payouts[w] = payouts[w]! + each + (i < amount % ordered.length ? 1 : 0)));
+    const prev = pots[pots.length - 1];
+    if (prev && prev.winners.join() === winners.join()) prev.amount += amount;
+    else pots.push({ amount, winners, handName: evaluateHand(s.hands[winners[0]!]!).name });
+  });
+  return { payouts, pots };
+}
 
-  const leftover = rem.reduce((a, b) => a + b, 0);
-  if (leftover > 0) {
-    let topWinners = bestHands(active, hands);
-    if (tieOverrideWinner !== null && topWinners.length > 1 && topWinners.includes(tieOverrideWinner)) {
-      topWinners = [tieOverrideWinner];
-    }
-    for (const w of topWinners) winnerSet.add(w);
-    awardSlice(leftover, topWinners);
-  }
+/** Most rows kept in the chip history; longer matches keep every second row. */
+const HISTORY_MAX = 400;
 
-  const winners = (winnerSet.size > 0 ? [...winnerSet] : bestHands(active, hands)).sort((a, b) => a - b);
-  return { payouts, winners };
+function updateStats(s: TPState, chips: number[], res: TPHandResult, revealed: boolean[]): TPStats {
+  let { biggestPot, blindWin, bestHand } = s.stats;
+  for (const p of res.pots) {
+    const seat = p.winners[0]!;
+    if (!biggestPot || p.amount > biggestPot.amount) biggestPot = { seat, amount: p.amount, hand: s.hand, handName: p.handName };
+    for (const w of p.winners) {
+      const share = Math.floor(p.amount / p.winners.length);
+      if (!s.seen[w] && (!blindWin || share > blindWin.amount)) blindWin = { seat: w, amount: share, hand: s.hand };
+    }
+  }
+  revealed.forEach((r, seat) => {
+    if (!r || (bestHand && compareHands(s.hands[seat]!, bestHand.cards) <= 0)) return;
+    bestHand = { seat, hand: s.hand, cards: s.hands[seat]!.slice(), name: evaluateHand(s.hands[seat]!).name };
+  });
+  const history = [...(s.stats.history.length >= HISTORY_MAX ? s.stats.history.filter((_, i) => i % 2 === 0) : s.stats.history), chips.slice()];
+  return { ...s.stats, history, biggestPot, blindWin, bestHand };
 }
 
 function finishHand(
@@ -152,66 +153,77 @@ function finishHand(
   showInfo: { seat: Seat; target: Seat; amount: number } | null,
   now: number,
 ): TPState {
-  const n = s.names.length;
-  const active = activeSeats(s);
   const publicRevealed = s.publicRevealed.slice();
-  if (reason !== 'fold') {
-    for (const a of active) publicRevealed[a] = true;
-  }
+  if (reason !== 'fold') for (const a of activeSeats(s)) publicRevealed[a] = true;
 
-  const { payouts, winners } = distributePot(s.contrib, s.packed, s.shortAllIn, s.hands, s.dealer, tieOverrideWinner);
+  const { payouts, pots } = distributePot(s, tieOverrideWinner);
   const chips = s.chips.map((c, i) => c + payouts[i]!);
-  const handName = reason === 'fold' ? null : evaluateHand(s.hands[winners[0]!]!).name;
-
+  const winners = [...new Set(pots.flatMap((p) => p.winners))].sort((a, b) => a - b);
+  const handName = pots[0]!.handName;
   const handResult: TPHandResult = {
     winners,
-    pot: s.pot,
+    pot: pots.reduce((a, p) => a + p.amount, 0),
     payouts,
     reason,
     handName,
+    pots,
+    seatHands: s.hands.map((h, i) => (publicRevealed[i] ? evaluateHand(h).name : null)),
   };
 
   let last: TPLastEvent;
-  if (reason === 'fold') {
-    last = { type: 'foldWin', winners, pot: s.pot };
-  } else if (reason === 'show' && showInfo) {
-    last = { type: 'show', seat: showInfo.seat, target: showInfo.target, amount: showInfo.amount, winners, handName: handName! };
-  } else {
-    last = { type: 'forcedShow', reason: reason === 'potLimit' ? 'potLimit' : 'allIn', winners, handName: handName! };
-  }
+  if (reason === 'fold') last = { type: 'foldWin', winners, pot: s.pot };
+  else if (reason === 'show' && showInfo) last = { type: 'show', ...showInfo, winners, handName: handName! };
+  else last = { type: 'forcedShow', reason: reason === 'potLimit' ? 'potLimit' : 'allIn', winners, handName: handName! };
 
   const aliveCount = chips.filter((c) => c > 0).length;
-  const reachedLimit = s.settings.matchLength > 0 && s.hand >= s.settings.matchLength;
-  const matchOver = aliveCount <= 1 || reachedLimit;
-
+  const matchOver = aliveCount <= 1 || (s.settings.matchLength > 0 && s.hand >= s.settings.matchLength);
   return {
     ...s,
     chips,
     pot: 0,
     publicRevealed,
     pendingSideshow: null,
+    looking: [],
     phase: matchOver ? 'over' : 'handOver',
     handOverAt: matchOver ? s.handOverAt : now,
     handResult,
+    stats: updateStats(s, chips, handResult, publicRevealed),
     last,
     moves: s.moves + 1,
-    // Keep n referenced cleanly.
-    turn: Math.min(s.turn, n - 1),
   };
 }
+
+const withAct = (s: TPState, seat: Seat, act: string): (string | null)[] => s.acts.map((a, i) => (i === seat ? act : a));
+
+/** Takes `amount` chips from a seat into the pot. */
+function pay(s: TPState, seat: Seat, amount: number, what: string): TPState {
+  const chips = s.chips.slice();
+  const contrib = s.contrib.slice();
+  chips[seat] = chips[seat]! - amount;
+  contrib[seat] = contrib[seat]! + amount;
+  const ledger = s.ledger.map((l, i) => (i === seat ? [...l, [amount / (s.seen[seat] ? 2 : 1), amount] as [number, number]] : l));
+  const act = `${chips[seat] === 0 ? 'All-in' : what} ${formatChips(amount)}`;
+  return { ...s, chips, contrib, ledger, acts: withAct(s, seat, act), pot: s.pot + amount };
+}
+
+const potLimitReached = (s: TPState): boolean => s.settings.potLimit > 0 && s.pot >= s.settings.potLimit * s.settings.boot;
+
+/** Both have seen the sideshow result: play goes on after the player who asked. */
+const endCompare = (s: TPState, now: number): TPState =>
+  resolveAfterBet({ ...s, phase: 'play', pendingSideshow: null, looking: [] }, s.pendingSideshow!.requester, now);
 
 function resolveAfterBet(s: TPState, actor: Seat, now: number): TPState {
   const active = activeSeats(s);
   if (active.length <= 1) {
     return finishHand(s, 'fold', null, null, now);
   }
-  const potLimitChips = s.settings.potLimit > 0 ? s.settings.potLimit * s.settings.boot : 0;
-  if (potLimitChips > 0 && s.pot >= potLimitChips) {
+  if (potLimitReached(s)) {
     return finishHand(s, 'potLimit', null, null, now);
   }
   const betting = active.filter((i) => s.chips[i]! > 0);
-  const maxContrib = Math.max(...active.map((i) => s.contrib[i]!));
-  if (betting.length === 0 || (betting.length === 1 && s.contrib[betting[0]!]! >= maxContrib)) {
+  const units = (i: Seat) => unitsOf(s.ledger[i]!);
+  // Nobody left to bet against once the only player with chips has matched every all-in.
+  if (betting.length === 0 || (betting.length === 1 && units(betting[0]!) >= Math.max(...active.map(units)))) {
     return finishHand(s, 'allIn', null, null, now);
   }
   return {
@@ -222,6 +234,8 @@ function resolveAfterBet(s: TPState, actor: Seat, now: number): TPState {
 
 function startHand(
   names: string[],
+  humans: boolean[],
+  stats: TPStats,
   chipsIn: number[],
   settings: TPSettings,
   dealer: Seat,
@@ -239,7 +253,7 @@ function startHand(
   const seen = new Array<boolean>(n).fill(false);
   const packed = new Array<boolean>(n).fill(false);
   const busted = new Array<boolean>(n).fill(false);
-  const shortAllIn = new Array<boolean>(n).fill(false);
+  const ledger: [number, number][][] = names.map(() => []);
   const publicRevealed = new Array<boolean>(n).fill(false);
   const sideshowReveals = Array.from({ length: n }, () => new Array<boolean>(n).fill(false));
 
@@ -253,7 +267,7 @@ function startHand(
       const ante = Math.min(chips[i]!, settings.boot);
       chips[i] = chips[i]! - ante;
       contrib[i] = ante;
-      if (ante < settings.boot && chips[i] === 0) shortAllIn[i] = true;
+      ledger[i] = [[ante, ante]];
       pot += ante;
       const [dealt, rest] = draw(deck, 3);
       hands[i] = dealt;
@@ -273,7 +287,12 @@ function startHand(
     seen,
     packed,
     busted,
-    shortAllIn,
+    acts: chips.map((c, i) => (busted[i] ? null : c === 0 ? 'All-in' : 'Boot paid')),
+    ledger,
+    humans,
+    looking: [],
+    compareAt: 0,
+    stats,
     publicRevealed,
     sideshowReveals,
     dealer,
@@ -291,8 +310,8 @@ function startHand(
   const active = activeSeats(base);
   if (active.length <= 1) return finishHand(base, 'fold', null, null, now);
   const betting = active.filter((i) => base.chips[i]! > 0);
-  const potLimitChips = settings.potLimit > 0 ? settings.potLimit * settings.boot : 0;
-  if (potLimitChips > 0 && base.pot >= potLimitChips) return finishHand(base, 'potLimit', null, null, now);
+  if (potLimitReached(base)) return finishHand(base, 'potLimit', null, null, now);
+  // One player with chips against people whose ante was everything: only a short ante leaves nothing to decide.
   if (betting.length <= 1) return finishHand(base, 'allIn', null, null, now);
   return base;
 }
@@ -304,7 +323,8 @@ export function init(players: PlayerInfo[], settings: TPSettings, seed: number, 
   const dealer = rng.int(n);
   const chips = players.map(() => st.startingChips);
   const names = players.map((p) => p.name);
-  return startHand(names, chips, st, dealer, 1, 0, rng.state(), now);
+  const stats: TPStats = { history: [chips.slice()], biggestPot: null, blindWin: null, bestHand: null, sideshowWins: players.map(() => 0) };
+  return startHand(names, players.map((p) => p.kind === 'human'), stats, chips, st, dealer, 1, 0, rng.state(), now);
 }
 
 export function apply(s: TPState, seat: Seat, a: TPAction, now: number): TPState | null {
@@ -314,7 +334,7 @@ export function apply(s: TPState, seat: Seat, a: TPAction, now: number): TPState
   if (a.t === 'next') {
     if (s.phase !== 'handOver') return null;
     const nextDealer = nextAliveSeat(s.chips, s.dealer);
-    return startHand(s.names, s.chips, s.settings, nextDealer, s.hand + 1, s.moves + 1, s.rng, now);
+    return startHand(s.names, s.humans, s.stats, s.chips, s.settings, nextDealer, s.hand + 1, s.moves + 1, s.rng, now);
   }
 
   if (s.phase === 'sideshow') {
@@ -343,16 +363,28 @@ export function apply(s: TPState, seat: Seat, a: TPAction, now: number): TPState
     const packed = s.packed.slice();
     packed[loser] = true;
 
+    const winner = loser === pend.target ? pend.requester : pend.target;
     const next: TPState = {
       ...s,
       packed,
+      acts: withAct(s, loser, 'Packed'),
       sideshowReveals,
-      phase: 'play',
-      pendingSideshow: null,
+      phase: 'compare',
+      looking: [pend.target, pend.requester].filter((i) => s.humans[i]),
+      compareAt: now,
+      stats: { ...s.stats, sideshowWins: s.stats.sideshowWins.map((c, i) => c + (i === winner ? 1 : 0)) },
       last: { type: 'sideshowRes', seat: pend.requester, target: pend.target, accepted: true, loser },
       moves: s.moves + 1,
     };
-    return resolveAfterBet(next, pend.requester, now);
+    // With nobody watching there is nothing to wait for.
+    return s.humans.some(Boolean) ? next : endCompare(next, now);
+  }
+
+  if (s.phase === 'compare') {
+    if (a.t !== 'ok' || !s.looking.includes(seat)) return null;
+    const looking = s.looking.filter((i) => i !== seat);
+    const next = { ...s, looking, compareAt: now, moves: s.moves + 1 };
+    return looking.length ? next : endCompare(next, now);
   }
 
   if (s.phase !== 'play' || seat !== s.turn || s.packed[seat]) return null;
@@ -377,6 +409,7 @@ export function apply(s: TPState, seat: Seat, a: TPAction, now: number): TPState
       const next: TPState = {
         ...s,
         packed,
+        acts: withAct(s, seat, 'Packed'),
         last: { type: 'pack', seat },
         moves: s.moves + 1,
       };
@@ -385,95 +418,37 @@ export function apply(s: TPState, seat: Seat, a: TPAction, now: number): TPState
 
     case 'call': {
       if (!opts.canCall) return null;
-      const paid = opts.callAmt;
-      const chips = s.chips.slice();
-      const contrib = s.contrib.slice();
-      const shortAllIn = s.shortAllIn.slice();
-      chips[seat] = chips[seat]! - paid;
-      contrib[seat] = contrib[seat]! + paid;
-      if (paid < opts.rawCallAmt && chips[seat] === 0) shortAllIn[seat] = true;
-      const next: TPState = {
-        ...s,
-        chips,
-        contrib,
-        shortAllIn,
-        pot: s.pot + paid,
-        last: { type: 'bet', seat, amount: paid, blind: opts.isBlind, raised: false, allIn: chips[seat] === 0 },
-        moves: s.moves + 1,
-      };
-      return resolveAfterBet(next, seat, now);
+      const next = pay(s, seat, opts.callAmt, opts.isBlind ? 'Paid' : 'Chaal');
+      const last: TPLastEvent = { type: 'bet', seat, amount: opts.callAmt, blind: opts.isBlind, raised: false, allIn: next.chips[seat] === 0 };
+      return resolveAfterBet({ ...next, last, moves: s.moves + 1 }, seat, now);
     }
 
     case 'raise': {
       if (!opts.canRaise) return null;
-      const paid = opts.raiseAmt;
-      const chips = s.chips.slice();
-      const contrib = s.contrib.slice();
-      chips[seat] = chips[seat]! - paid;
-      contrib[seat] = contrib[seat]! + paid;
-      const next: TPState = {
-        ...s,
-        chips,
-        contrib,
-        pot: s.pot + paid,
-        stake: s.stake * 2,
-        last: { type: 'bet', seat, amount: paid, blind: opts.isBlind, raised: true, allIn: chips[seat] === 0 },
-        moves: s.moves + 1,
-      };
-      return resolveAfterBet(next, seat, now);
+      const next = pay(s, seat, opts.raiseAmt, 'Raised');
+      const last: TPLastEvent = { type: 'bet', seat, amount: opts.raiseAmt, blind: opts.isBlind, raised: true, allIn: next.chips[seat] === 0 };
+      return resolveAfterBet({ ...next, stake: s.stake * 2, last, moves: s.moves + 1 }, seat, now);
     }
 
     case 'show': {
       if (!opts.canShow) return null;
-      const active = activeSeats(s);
-      const other = active[0] === seat ? active[1]! : active[0]!;
-      const paid = opts.showAmt;
-      const chips = s.chips.slice();
-      const contrib = s.contrib.slice();
-      const shortAllIn = s.shortAllIn.slice();
-      chips[seat] = chips[seat]! - paid;
-      contrib[seat] = contrib[seat]! + paid;
-      if (paid < opts.rawCallAmt && chips[seat] === 0) shortAllIn[seat] = true;
-      const next: TPState = {
-        ...s,
-        chips,
-        contrib,
-        shortAllIn,
-        pot: s.pot + paid,
-      };
+      const other = activeSeats(s).find((i) => i !== seat)!;
       // If hands are equal on a requested Show, the player who did NOT ask wins.
-      return finishHand(next, 'show', other, { seat, target: other, amount: paid }, now);
+      return finishHand(pay(s, seat, opts.showAmt, 'Show'), 'show', other, { seat, target: other, amount: opts.showAmt }, now);
     }
 
     case 'sideshow': {
       if (a.accept !== undefined || opts.sideshowTarget === null) return null;
       const target = opts.sideshowTarget;
-      const paid = opts.callAmt;
-      const chips = s.chips.slice();
-      const contrib = s.contrib.slice();
-      const shortAllIn = s.shortAllIn.slice();
-      chips[seat] = chips[seat]! - paid;
-      contrib[seat] = contrib[seat]! + paid;
-      if (paid < opts.rawCallAmt && chips[seat] === 0) shortAllIn[seat] = true;
-      const pot = s.pot + paid;
-      const next: TPState = {
-        ...s,
-        chips,
-        contrib,
-        shortAllIn,
-        pot,
-        moves: s.moves + 1,
-      };
-      const potLimitChips = s.settings.potLimit > 0 ? s.settings.potLimit * s.settings.boot : 0;
-      if (potLimitChips > 0 && pot >= potLimitChips) {
-        return finishHand(next, 'potLimit', null, null, now);
-      }
+      const next = pay(s, seat, opts.callAmt, 'Sideshow');
+      if (potLimitReached(next)) return finishHand(next, 'potLimit', null, null, now);
       return {
         ...next,
         phase: 'sideshow',
         pendingSideshow: { requester: seat, target },
         turn: target,
-        last: { type: 'sideshowReq', seat, target, amount: paid },
+        last: { type: 'sideshowReq', seat, target, amount: opts.callAmt },
+        moves: s.moves + 1,
       };
     }
 
@@ -483,10 +458,11 @@ export function apply(s: TPState, seat: Seat, a: TPAction, now: number): TPState
 }
 
 export function tick(s: TPState, now: number): TPState | null {
+  if (s.phase === 'compare') return now - s.compareAt >= (s.looking.length ? COMPARE_MAX_MS : COMPARE_BOTS_MS) ? endCompare({ ...s, moves: s.moves + 1 }, now) : null;
   if (s.phase !== 'handOver') return null;
-  if (now - s.handOverAt < HAND_OVER_MS) return null;
+  if (now - s.handOverAt < handOverMs(s.handResult)) return null;
   const nextDealer = nextAliveSeat(s.chips, s.dealer);
-  return startHand(s.names, s.chips, s.settings, nextDealer, s.hand + 1, s.moves + 1, s.rng, now);
+  return startHand(s.names, s.humans, s.stats, s.chips, s.settings, nextDealer, s.hand + 1, s.moves + 1, s.rng, now);
 }
 
 export function parseAction(x: unknown): TPAction | null {
@@ -497,6 +473,7 @@ export function parseAction(x: unknown): TPAction | null {
     case 'call':
     case 'raise':
     case 'show':
+    case 'ok':
     case 'next':
       return { t: x.t };
     case 'sideshow':

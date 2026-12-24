@@ -1,0 +1,115 @@
+/* Teen Patti "Diya Night": a lamp-lit courtyard during the festival. Everything scoped to this game. */
+html[data-game="teen-patti"] {
+  --bg: #3a0f3d;
+  --bg-2: #2a0b30;
+  --panel: #43154a;
+  --panel-2: #5c2162;
+  --input-bg: #22082a;
+  --border: #8a3b78;
+  --border-soft: rgba(255, 244, 220, .16);
+  --text: #fff4dc;
+  --dim: #d3b3cf;
+  --accent: #ffd166;
+  --accent-ink: #2b0a30;
+  --danger: #ff9dbb;
+  --warn: #ffd166;
+  --dn-title: 'Rozha One', 'Playfair Display', Georgia, serif;
+  --font: 'Mukta', 'Noto Sans', 'Segoe UI', sans-serif;
+  --font-display: 'Rozha One', Georgia, serif;
+  --radius: 14px;
+  background-color: #3a0f3d;
+}
+html[data-game="teen-patti"] body {
+  background: repeating-linear-gradient(45deg, rgba(255, 244, 220, .035) 0 1px, transparent 1px 34px), repeating-linear-gradient(-45deg, rgba(255, 244, 220, .035) 0 1px, transparent 1px 34px), #3a0f3d;
+}
+html[data-game="teen-patti"] :is(.modal-title, .mbar-title h2) { font-family: var(--dn-title); font-weight: 400; letter-spacing: 0; color: #ffd166; }
+html[data-game="teen-patti"] .mbar-title h2 { font-size: 1.3rem; line-height: 1.15; }
+html[data-game="teen-patti"] .modal-title { font-size: 1.7rem; }
+html[data-game="teen-patti"] .mbar-status.my-turn { color: var(--accent); }
+
+html[data-game="teen-patti"] :is(.btn, .icon-btn, .modal-close) { background: var(--panel-2); border: 1.5px solid rgba(255, 244, 220, .28); border-radius: 999px; box-shadow: none; }
+html[data-game="teen-patti"] .btn { font-weight: 600; }
+html[data-game="teen-patti"] :is(.btn, .icon-btn):hover:not(:disabled) { border-color: var(--accent); background: #6d2a73; }
+html[data-game="teen-patti"] .btn.primary { background: #ffd166; border-color: #f59e0b; color: var(--accent-ink); font-weight: 700; }
+html[data-game="teen-patti"] .btn.primary:hover:not(:disabled) { background: #ffe09a; }
+html[data-game="teen-patti"] .btn.danger { color: var(--danger); border-color: rgba(255, 127, 168, .6); }
+html[data-game="teen-patti"] .modal { background: #3a0f3d; border: 2px solid #f59e0b; border-radius: 18px; box-shadow: 0 0 0 5px #22082a, 0 24px 60px rgba(0, 0, 0, .6); }
+html[data-game="teen-patti"] :is(.name-input, .code-input, .seat-name, .seat-kind, .tiny-select, .chat-input) { border-color: rgba(255, 244, 220, .35); border-radius: 12px; }
+html[data-game="teen-patti"] .seg { border-color: rgba(255, 244, 220, .26); border-radius: 12px; }
+html[data-game="teen-patti"] .seg.on { background: rgba(255, 209, 102, .15); border-color: var(--accent); color: #ffe6ad; }
+html[data-game="teen-patti"] .switch { border-color: rgba(255, 244, 220, .4); }
+html[data-game="teen-patti"] .tag.ok { background: rgba(20, 160, 152, .3); color: #a9f0ea; }
+html[data-game="teen-patti"] :is(.toast, .chat.in-game) { background: #2a0b30; }
+
+/* The seats already show every name, chip count and turn. */
+html[data-game="teen-patti"] .match .strip { display: none; }
+html[data-game="teen-patti"] .turn-banner {
+  border: 0; background: none; box-shadow: none; color: #ffd166; font-family: var(--dn-title); font-weight: 400; font-size: clamp(2.1rem, 10vw, 3.3rem); padding: 4px 22px;
+  text-shadow: 0 0 3px #22082a, 0 2px 0 #22082a, 0 -2px 0 #22082a, 2px 0 0 #22082a, -2px 0 0 #22082a, 0 0 18px #22082a;
+}
+html[data-game="teen-patti"] .curtain { background: radial-gradient(ellipse at 50% 45%, #7a2560, #3a0f3d 55%, #1d0624); }
+html[data-game="teen-patti"] .curtain-card { background: #2a0b30; border: 3px solid #f59e0b; border-radius: 22px; box-shadow: 0 0 0 7px #2a0b30, 0 0 0 9px #d9366f; }
+
+/* ---- action bar ---- */
+html[data-game="teen-patti"] .card-bar { background: #22082a; border-top: 2px solid #f59e0b; }
+html[data-game="teen-patti"] .card-bar .btn { min-height: 46px; min-width: 0; padding: 4px 8px; font-size: 1.05rem; }
+@media not all and (orientation: landscape) and (max-height: 520px) {
+  /* Fixed height: the table must not jump when the buttons come and go. */
+  html[data-game="teen-patti"] .card-bar { height: calc(114px + env(safe-area-inset-bottom)); justify-content: center; }
+  html[data-game="teen-patti"] .card-bar-row { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); width: 100%; max-width: 480px; margin: 0 auto; gap: 6px; }
+  html[data-game="teen-patti"] .card-bar-row .btn { grid-column: span 6; }
+  html[data-game="teen-patti"] .card-bar-row:has(.btn:nth-child(2)) .btn { grid-column: span 3; }
+  html[data-game="teen-patti"] .card-bar-row:has(.btn:nth-child(3):last-child) .btn:nth-child(3) { grid-column: span 6; }
+  html[data-game="teen-patti"] .card-bar-row:has(.btn:nth-child(5)) .btn:nth-child(n+3) { grid-column: span 2; }
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  html[data-game="teen-patti"] .match { grid-template-columns: minmax(0, 1fr); }
+  html[data-game="teen-patti"] .turn-banner { left: calc(50% - 80px); font-size: 2rem; }
+  html[data-game="teen-patti"] :is(.card-bar, .card-bar.many) { width: 160px; border-top: 0; border-left: 2px solid #f59e0b; }
+  html[data-game="teen-patti"] .card-bar-row { display: flex !important; }
+  html[data-game="teen-patti"] .card-bar .btn { min-height: 42px; }
+}
+
+/* ---- tips ---- */
+html[data-game="teen-patti"] .dn-tips {
+  position: absolute; top: 0; right: 4px; width: 26px; height: 26px; border-radius: 50%;
+  border: 1.5px solid #f59e0b; background: #22082a; color: var(--accent); font-weight: 700; font-size: 15px; line-height: 1; padding: 0;
+}
+html[data-game="teen-patti"] .dn-tips::after { content: ''; position: absolute; inset: -9px; }
+html[data-game="teen-patti"] .coach {
+  position: absolute; z-index: 4; left: 14px; right: 14px; bottom: 14px; margin: 0 auto; max-width: 410px; padding: 14px 18px;
+  background: #2a0b30; border: 2px solid #f59e0b; border-radius: 18px; box-shadow: 0 0 0 5px #2a0b30, 0 0 0 7px #d9366f, 0 14px 34px rgba(0, 0, 0, .6);
+}
+html[data-game="teen-patti"] .coach-step { margin: 0; font: 400 1.45rem/1.15 var(--dn-title); color: #ffd166; }
+html[data-game="teen-patti"] .coach-text { margin: 6px 0 12px; line-height: 1.4; }
+html[data-game="teen-patti"] .coach-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+html[data-game="teen-patti"] .coach-dots { color: var(--accent); font-size: .8rem; }
+
+/* ---- title art ---- */
+html[data-game="teen-patti"] .dn-hero { width: 100%; max-width: 460px; margin: 0 auto; }
+html[data-game="teen-patti"] .dn-hero svg { display: block; width: 100%; height: auto; }
+html[data-game="teen-patti"] .dn-hero .sign { font-family: var(--dn-title); }
+html[data-game="teen-patti"] .dn-hero .small { font-family: var(--font); font-weight: 600; letter-spacing: .3em; }
+html[data-game="teen-patti"] .dn-hero .spin { transform-origin: 200px 112px; animation: dn-bloom 1.4s cubic-bezier(.2, .8, .3, 1) 1; }
+html[data-game="teen-patti"] .dn-hero .flame { animation: dn-flicker 1.7s ease-in-out 6; transform-origin: 0 -2px; }
+@keyframes dn-bloom { from { transform: scale(.55) rotate(-24deg); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes dn-flicker { 0%, 100% { transform: none; } 30% { transform: scale(.92, 1.08) rotate(-3deg); } 65% { transform: scale(1.05, .93) rotate(3deg); } }
+@media (orientation: landscape) and (max-height: 520px) { html[data-game="teen-patti"] .dn-hero { max-width: 320px; } }
+@media (prefers-reduced-motion: reduce) { html[data-game="teen-patti"] .dn-hero :is(.spin, .flame) { animation: none; } }
+
+/* ---- results ---- */
+html[data-game="teen-patti"] .dn-res { display: flex; flex-direction: column; gap: 14px; margin-top: 12px; }
+html[data-game="teen-patti"] .dn-res h4 { margin: 0 0 4px; font: 600 .95rem var(--font); color: var(--dim); }
+html[data-game="teen-patti"] .dn-graph { width: 100%; height: auto; display: block; background: #22082a; border-radius: 12px; }
+html[data-game="teen-patti"] .dn-graph text { font: 600 12px var(--font); }
+html[data-game="teen-patti"] .dn-stand { list-style: none; margin: 0; padding: 0; }
+html[data-game="teen-patti"] .dn-stand li { display: flex; align-items: center; gap: 10px; padding: 5px 12px; border-radius: 999px; }
+html[data-game="teen-patti"] .dn-stand li:first-child { background: rgba(255, 209, 102, .16); }
+html[data-game="teen-patti"] .dn-stand .who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+html[data-game="teen-patti"] .dn-stand .key { width: 26px; height: 10px; flex: none; }
+html[data-game="teen-patti"] .dn-stand b { color: var(--accent); font-variant-numeric: tabular-nums; }
+html[data-game="teen-patti"] .dn-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 14px; }
+html[data-game="teen-patti"] .dn-facts p { margin: 0; line-height: 1.35; font-size: .95rem; }
+html[data-game="teen-patti"] .dn-facts .big { font: 400 1.3rem/1.2 var(--dn-title); color: var(--accent); }
+html[data-game="teen-patti"] .dn-cards { display: flex; gap: 4px; margin-top: 6px; }
+html[data-game="teen-patti"] .dn-cards .rank { font-family: var(--dn-title); }

@@ -5,60 +5,66 @@
 import { makeDeck, rankHigh, type Card } from '../../cards/deck';
 import type { BotLevel, Rng, Seat } from '../types';
 import { activeSeats, betOptions, view, type TPAction, type TPState, type TPView } from './model';
-import { compareKeys, evaluateHand, HandCategory } from './ranking';
+import { evaluateHand, HandCategory } from './ranking';
 
 const ALL_CARDS = makeDeck();
 
-/**
- * Fast Monte Carlo win-rate estimate against `oppCount` random unseen 3-card hands.
- * Uses partial Fisher-Yates on a single reusable pool (zero allocations inside the loop).
- */
-export function estimateWinProb(
-  myHand: readonly Card[],
-  known: readonly Card[],
-  oppCount: number,
-  trials: number,
-  rng: Rng,
-): number {
-  if (oppCount <= 0) return 1;
-  const knownSet = new Set(known);
-  const pool = ALL_CARDS.filter((c) => !knownSet.has(c));
-  const need = oppCount * 3;
-  if (pool.length < need) return 0.5;
-  const myKey = evaluateHand(myHand).key;
-  const tmp: Card[] = ['', '', ''];
-  let score = 0;
+/** One number per hand, in order of strength. */
+const score = (hand: readonly Card[]): number => evaluateHand(hand).key.reduce((a, k) => a * 15 + k, 0) * 15 ** (4 - evaluateHand(hand).key.length);
 
-  for (let t = 0; t < trials; t++) {
-    for (let i = 0; i < need; i++) {
-      const j = i + rng.int(pool.length - i);
-      const a = pool[i]!;
-      pool[i] = pool[j]!;
-      pool[j] = a;
-    }
-    let beaten = false;
-    let tied = false;
-    for (let o = 0; o < oppCount; o++) {
-      const base = o * 3;
-      tmp[0] = pool[base]!;
-      tmp[1] = pool[base + 1]!;
-      tmp[2] = pool[base + 2]!;
-      const cmp = compareKeys(myKey, evaluateHand(tmp).key);
-      if (cmp < 0) {
-        beaten = true;
-        break;
-      }
-      if (cmp === 0) tied = true;
-    }
-    if (!beaten) score += tied ? 0.5 : 1;
+let sorted: Float64Array | null = null;
+
+/** Share of all 22,100 hands that this one beats (ties count half): 0 is the worst hand, 1 the best. */
+export function handStrength(hand: readonly Card[]): number {
+  if (!sorted) {
+    const all: number[] = [];
+    for (let a = 0; a < 52; a++) for (let c = a + 1; c < 52; c++) for (let d = c + 1; d < 52; d++) all.push(score([ALL_CARDS[a]!, ALL_CARDS[c]!, ALL_CARDS[d]!]));
+    sorted = Float64Array.from(all).sort();
   }
-  return score / trials;
+  const x = score(hand);
+  const count = (below: (v: number) => boolean) => {
+    let lo = 0;
+    let hi = sorted!.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (below(sorted![mid]!)) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  return (count((v) => v < x) + count((v) => v <= x)) / 2 / sorted.length;
 }
 
-function knownCardsInView(v: TPView): Card[] {
-  const out: Card[] = [];
-  for (const h of v.hands) if (Array.isArray(h)) out.push(...h);
-  return out;
+/** The Hard bot's judgement, tuned over a few thousand matches against the other levels. */
+export const HARD = {
+  /** A seen player who stays in is taken to hold at least this strong a hand... */
+  floor: 0.54,
+  /** ...and stronger for every doubling of what they have paid. */
+  floorStep: 0.06,
+  /** ...except this often, when they are bluffing. */
+  bluffs: 0.14,
+  /** Chance to win needed to raise, heads-up and with more players. */
+  raise: 0.71,
+  raiseMany: 0.42,
+  /** Expected later payments, as a multiple of this call. */
+  later: 0.69,
+  /** Blind: chance to raise without looking, and how many boots it pays before it looks. */
+  blindRaise: 0.19,
+  blindPay: 14.5,
+  /** Raising with nothing when one opponent is left. */
+  steal: 0.1,
+  sideshow: 0.67,
+};
+
+/** Share of its chips the Normal bot is ready to put behind each hand, and how often it then really gives up. */
+export const NORMAL = { lowPair: 0.4, highPair: 0.7, color: 0.8, fold: 0.25 };
+
+/** Chance that a hand of strength `q` beats this opponent, judged by what they did in public. */
+function beats(v: TPView, opp: Seat, q: number): number {
+  if (!v.seen[opp]) return q;
+  const paid = Math.log2(Math.max(1, v.contrib[opp]! / (2 * v.settings.boot)));
+  const floor = Math.min(0.9, HARD.floor + HARD.floorStep * paid);
+  return (1 - HARD.bluffs) * Math.max(0, (q - floor) / (1 - floor)) + HARD.bluffs * q;
 }
 
 function decideSideshow(v: TPView, seat: Seat, level: BotLevel, rng: Rng): TPAction {
@@ -71,8 +77,8 @@ function decideSideshow(v: TPView, seat: Seat, level: BotLevel, rng: Rng): TPAct
     const accept = ev.category >= HandCategory.Pair || (high >= 14 && rng.next() < 0.65);
     return { t: 'sideshow', accept };
   }
-  const p1 = estimateWinProb(myHand, knownCardsInView(v), 1, 80, rng);
-  return { t: 'sideshow', accept: p1 >= 0.48 };
+  // Refusing costs nothing: accept only when it probably knocks the other player out.
+  return { t: 'sideshow', accept: beats(v, v.pendingSideshow!.requester, handStrength(myHand)) >= 0.5 };
 }
 
 function decideBlind(v: TPView, seat: Seat, level: BotLevel, rng: Rng): TPAction {
@@ -100,16 +106,10 @@ function decideBlind(v: TPView, seat: Seat, level: BotLevel, rng: Rng): TPAction
     return opts.canSee ? { t: 'see' } : { t: 'call' };
   }
 
-  // Hard: leverage the 50% blind discount for 1-2 cheap rounds with occasional blind bluffs, then see cards.
-  const activeCount = activeSeats(v).length;
-  if (contrib <= boot && v.stake <= boot * 2 && rng.next() < 0.65) {
-    if (opts.canRaise && activeCount <= 3 && rng.next() < 0.08) return { t: 'raise' };
-    return { t: 'call' };
-  }
-  if (contrib <= boot * 2 && v.stake <= boot && rng.next() < 0.35) {
-    return { t: 'call' };
-  }
-  return opts.canSee ? { t: 'see' } : { t: 'call' };
+  // Hard: blind bets cost half and cannot be called to a Show by a seen player, so it presses while that is cheap.
+  if (contrib + opts.rawCallAmt > boot * HARD.blindPay || opts.callAmt > v.chips[seat]! * 0.12) return opts.canSee ? { t: 'see' } : { t: 'call' };
+  if (opts.canRaise && contrib + opts.raiseAmt <= boot * HARD.blindPay && rng.next() < HARD.blindRaise) return { t: 'raise' };
+  return { t: 'call' };
 }
 
 function decideSeen(v: TPView, seat: Seat, level: BotLevel, rng: Rng): TPAction {
@@ -118,13 +118,16 @@ function decideSeen(v: TPView, seat: Seat, level: BotLevel, rng: Rng): TPAction 
   if (!Array.isArray(myHand) || myHand.length !== 3) return { t: 'call' };
   const ev = evaluateHand(myHand);
   const boot = v.settings.boot;
-  const activeCount = activeSeats(v).length;
   const myChips = v.chips[seat]!;
 
+  // How much of its chips this hand would take after paying: ordinary hands are not worth a whole stack.
+  const share = (v.contrib[seat]! + opts.callAmt) / Math.max(1, v.contrib[seat]! + myChips);
+
   if (level === 'easy') {
+    if (share > 0.3 && ev.category < HandCategory.Color && rng.next() < 0.6) return opts.canShow ? { t: 'show' } : { t: 'pack' };
     if (ev.category >= HandCategory.Pair) {
       const r = rng.next();
-      if (r < 0.25 && opts.canRaise) return { t: 'raise' };
+      if (r < 0.25 && opts.canRaise && share < 0.3) return { t: 'raise' };
       if (r < 0.42 && opts.canShow) return { t: 'show' };
       return { t: 'call' };
     }
@@ -138,16 +141,17 @@ function decideSeen(v: TPView, seat: Seat, level: BotLevel, rng: Rng): TPAction 
     const high = ev.key[1]!;
     if (ev.category >= HandCategory.Sequence) {
       if (opts.canShow && v.stake >= boot * 16 && rng.next() < 0.4) return { t: 'show' };
-      return opts.canRaise && rng.next() < 0.68 ? { t: 'raise' } : { t: 'call' };
+      return opts.canRaise && (share < 0.35 || ev.category > HandCategory.Sequence) && rng.next() < 0.68 ? { t: 'raise' } : { t: 'call' };
     }
     if (ev.category === HandCategory.Color) {
       if (opts.canShow && v.stake >= boot * 8 && rng.next() < 0.4) return { t: 'show' };
-      return opts.canRaise && rng.next() < 0.42 ? { t: 'raise' } : { t: 'call' };
+      if (share > NORMAL.color && high < 13 && rng.next() < NORMAL.fold) return opts.canShow ? { t: 'show' } : { t: 'pack' };
+      return opts.canRaise && share < 0.25 && rng.next() < 0.42 ? { t: 'raise' } : { t: 'call' };
     }
     if (ev.category === HandCategory.Pair) {
-      if (high >= 11 && opts.canRaise && rng.next() < 0.35) return { t: 'raise' };
+      if (share > (high >= 12 ? NORMAL.highPair : NORMAL.lowPair) && rng.next() < NORMAL.fold) return opts.canShow ? { t: 'show' } : { t: 'pack' };
+      if (high >= 11 && opts.canRaise && share < 0.15 && rng.next() < 0.35) return { t: 'raise' };
       if (opts.canShow && v.stake >= boot * 4 && rng.next() < 0.45) return { t: 'show' };
-      if (v.stake >= boot * 8 && high <= 6 && opts.callAmt > myChips * 0.3) return { t: 'pack' };
       return { t: 'call' };
     }
     // High card: pack weak hands facing raises or high stakes.
@@ -163,43 +167,28 @@ function decideSeen(v: TPView, seat: Seat, level: BotLevel, rng: Rng): TPAction 
     return rng.next() < 0.78 ? { t: 'pack' } : { t: 'call' };
   }
 
-  // Hard: estimate win probability vs number of active opponents.
-  const oppCount = Math.max(1, activeCount - 1);
-  const known = knownCardsInView(v);
-  const winProb = estimateWinProb(myHand, known, oppCount, 90, rng);
-  const win1v1 = oppCount === 1 ? winProb : estimateWinProb(myHand, known, 1, 70, rng);
-  const potOdds = opts.callAmt / Math.max(1, v.pot + opts.callAmt);
-  const playThreshold = v.stake <= boot ? 0.34 : Math.min(0.64, Math.max(0.42, potOdds * 0.9));
+  // Hard: value each choice in chips.
+  const opps = activeSeats(v).filter((o) => o !== seat);
+  const q = handStrength(myHand);
+  const win = opps.reduce((p, o) => p * beats(v, o, q), 1);
+  const cost = opts.callAmt;
+  // Later rounds cost more, but the opponents pay into the same pot.
+  const later = opts.canShow ? 0 : HARD.later * cost;
+  const callValue = win * (v.pot + cost + later * 1.5) - cost - later;
+  const target = opts.sideshowTarget;
 
-  if (winProb >= 0.72 || ev.category >= HandCategory.Sequence) {
-    if (opts.sideshowTarget !== null && oppCount >= 2 && win1v1 >= 0.75 && rng.next() < 0.45) {
-      return { t: 'sideshow' };
-    }
-    if (opts.canShow && v.stake >= boot * 8 && winProb >= 0.65 && rng.next() < 0.4) return { t: 'show' };
-    if (opts.canRaise && rng.next() < 0.78) return { t: 'raise' };
-    return { t: 'call' };
-  }
-
-  if (winProb >= playThreshold) {
-    if (opts.sideshowTarget !== null && oppCount >= 2 && win1v1 >= 0.64 && rng.next() < 0.4) {
-      return { t: 'sideshow' };
-    }
-    if (opts.canShow && win1v1 >= 0.56 && (v.stake >= boot * 2 || opts.callAmt >= myChips * 0.25) && rng.next() < 0.45) {
-      return { t: 'show' };
-    }
-    if (opts.canRaise && winProb >= 0.62 && rng.next() < 0.45) return { t: 'raise' };
-    return { t: 'call' };
-  }
-
-  // Weak hand: cheap show near coinflip, occasional cheap bluff, otherwise pack.
-  if (opts.canShow && win1v1 >= 0.48 && opts.callAmt <= myChips * 0.15) return { t: 'show' };
-  if (v.stake <= boot && rng.next() < 0.06) return { t: 'call' };
+  if (opts.canRaise && win >= (opps.length === 1 ? HARD.raise : HARD.raiseMany)) return { t: 'raise' };
+  // A decent hand that is not the favourite of the table: try to knock one player out for the price of a call.
+  if (target !== null && callValue > -cost && beats(v, target, q) >= HARD.sideshow) return { t: 'sideshow' };
+  if (callValue > 0) return opts.canShow ? { t: 'show' } : { t: 'call' };
+  if (opts.canRaise && opps.length === 1 && v.seen[opps[0]!] && v.stake <= boot * 2 && rng.next() < HARD.steal) return { t: 'raise' };
   return { t: 'pack' };
 }
 
 export function botMove(s: TPState, seat: Seat, level: BotLevel, rng: Rng, _now: number): TPAction | null {
   const v = view(s, seat);
   if (v.phase === 'handOver' || v.phase === 'over') return null;
+  if (v.phase === 'compare') return v.looking.includes(seat) ? { t: 'ok' } : null; // someone who left the table
   if (v.phase === 'sideshow') {
     if (v.pendingSideshow?.target !== seat) return null;
     return decideSideshow(v, seat, level, rng);

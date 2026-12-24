@@ -107,10 +107,11 @@ start and results screens), ready to split out later. Claude only, one game at a
 - **Shared fixes: done.** See "Shared pieces" below.
 - **Texas Hold'em "Neon River": done.** Notes under "Texas Hold'em" below.
 - **Indian Rummy "Sleeper Class Rummy": done** (24 Dec 2026). Notes under "Indian Rummy" below.
-- **Next: Teen Patti**, then Blackjack, Least Count, Hearts, Spades, Bluff, Crazy Eights, Go Fish, Solitaire.
+- **Teen Patti "Diya Night": done** (24 Dec 2026). Notes under "Teen Patti" below.
+- **Next: Blackjack**, then Least Count, Hearts, Spades, Bluff, Crazy Eights, Go Fish, Solitaire.
 
 Approved rule decisions, to be done in each game's own pass:
-- Teen Patti: a seen player may not demand a Show against a blind player.
+- Teen Patti: a seen player may not demand a Show against a blind player (done).
 - Indian Rummy: drop only before drawing; no discarding the card just taken from the open pile; a discarded joker cannot be picked up (done).
 - Least Count: default knock-out at 100 points, 200 stays in the settings.
 - Online: 60 s turn limit, on by default, host can switch it off (done).
@@ -144,6 +145,18 @@ Approved rule decisions, to be done in each game's own pass:
 - Hard bot: samples likely hands from public actions, scores fold/call/raise sizes in chips. About 67% against Normal, 88% against Easy
   (was 47%). Strength tests (`tests/texas-holdem-bots.test.ts`) are seeded, so they cannot fail at random.
 - Tests: `tests/setup.ts` gives every test the same `Math.random` sequence, so bot-match tests cannot fail by chance and block a deploy.
+
+### Teen Patti
+
+- Files as in Hold'em: `layout.ts` (tested at nine sizes), `art.ts`, `ui.ts`, `hero.ts`, `results.ts`, `sounds.ts`, `theme.css`.
+- The rangoli gains a ring each time the stake doubles. Lamps show the turn (tall flame), waiting (small) and packed (out, smoke).
+- An accepted sideshow has its own phase, `compare`: both people see the other hand and press Continue (`ok`), so pass & play hands the
+  device to the second one too. It ends by itself after 20 s, or 2.4 s when only bots compared; skipped when all seats are bots.
+- All-ins are counted in "blind units" (`ledger`: a seen player pays 2 chips per unit). An all-in player competes for bets up to their own
+  units; the rest is a side pot, and an unmatched bet goes back. Pots are shown one after the other and the next deal waits for them.
+- `see` is sent first and the cards are peeled after that, so nothing hidden reaches the screen early. Dragging up controls the peel.
+- Bots: Hard guesses hand ranges from public actions (`HARD`, tuned by search): 84% against Normal (was 33%), 80% against Easy. Easy and
+  Normal watch how much of their stack a hand takes (`NORMAL`); before, someone was out on hand 1 in 22% of six-seat matches.
 
 ### Indian Rummy
 
