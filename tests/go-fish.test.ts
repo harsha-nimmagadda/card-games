@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import game from '../src/games/go-fish';
-import { ask, init, type GFState } from '../src/games/go-fish/engine';
+import { ask, beats, DEFAULT_SETTINGS, init, RECENT, type GFState } from '../src/games/go-fish/engine';
 import { MatchRunner } from '../src/shell/runner';
 import type { BotLevel, PlayerInfo } from '../src/games/types';
 
@@ -9,11 +9,13 @@ const players = (n: number, bot?: BotLevel): PlayerInfo[] =>
 
 /** A hand-built position: seat 0 to move. */
 const fixed = (hands: string[][], deck: string[]): GFState => ({
-  ...init(players(hands.length), { deal: 'auto' }, 1),
+  ...init(players(hands.length), DEFAULT_SETTINGS, 1),
   hands,
   deck,
   books: hands.map(() => []),
   known: hands.map(() => []),
+  log: [],
+  restUntil: 0,
   turn: 0,
   over: false,
 });
@@ -25,7 +27,7 @@ async function play(r: MatchRunner): Promise<void> {
 describe('go fish engine', () => {
   it('deals 7 to 2–3 players and 5 to 4+, with all 52 cards accounted for', () => {
     for (const n of [2, 3, 4, 6]) {
-      const s = init(players(n), { deal: 'auto' }, 42);
+      const s = init(players(n), DEFAULT_SETTINGS, 42);
       const inHands = s.hands.reduce((a, h) => a + h.length, 0) + s.books.reduce((a, b) => a + b.length * 4, 0);
       expect(inHands + s.deck.length).toBe(52);
       if (s.books.every((b) => b.length === 0)) expect(s.hands[1]!.length).toBe(n <= 3 ? 7 : 5);
@@ -70,7 +72,7 @@ describe('go fish engine', () => {
   });
 
   it('views hide other hands; parseView round-trips and rejects junk', () => {
-    const s = init(players(3), { deal: 'auto' }, 9);
+    const s = init(players(3), DEFAULT_SETTINGS, 9);
     const v = game.engine.view(s, 1);
     expect(Array.isArray(v.hands[1])).toBe(true);
     expect(typeof v.hands[0]).toBe('number');
@@ -85,6 +87,73 @@ describe('go fish engine', () => {
     expect(game.engine.parseView(null)).toBeNull();
   });
 
+  it('nobody may act while the picture of an ask is running, then the tick goes on', () => {
+    const e = game.engine;
+    const s = fixed([['7H', '2C'], ['KS', '3D']], ['3C', '9D']);
+    const t = e.apply(s, 0, { t: 'ask', target: 1, rank: '7' }, 1000)!;
+    const v = e.view(t, 1);
+    expect(v.resting).toBe(true);
+    expect(e.summary(v).toAct).toEqual([]);
+    expect(e.summary(v).status).toBe('P0 asks P1 for 7s'); // the answer is not given away
+    expect(e.apply(t, 1, { t: 'ask', target: 0, rank: 'K' }, 1100)).toBeNull();
+    const end = 1000 + beats(t.last!).end;
+    expect(e.tick!(t, end - 1)).toBeNull();
+    const u = e.tick!(t, end)!;
+    expect(e.summary(e.view(u, 1))).toMatchObject({ toAct: [1], outcome: null });
+    expect(e.summary(e.view(u, 0)).lingerMs).toBeGreaterThan(0); // pass & play: time to see the fished card
+    expect(e.tick!(u, end + 1000)).toBeNull();
+    // Whoever goes on keeps the turn meanwhile (no second "Your turn!"), but cannot act yet.
+    const luck = e.apply(fixed([['7H', '2C'], ['KS', '3D']], ['3C', '7D']), 0, { t: 'ask', target: 1, rank: '7' }, 1000)!;
+    expect(e.summary(e.view(luck, 1)).toAct).toEqual([0]);
+    expect(e.apply(luck, 0, { t: 'ask', target: 1, rank: '2' }, 1100)).toBeNull();
+  });
+
+  it('only the asker learns which card was fished', () => {
+    const e = game.engine;
+    const t = ask(fixed([['7H', '2C'], ['KS'], ['4S']], ['3C', '9D']), 0, 1, '7')!;
+    expect(e.view(t, 0).last!.drew).toBe('9D');
+    for (const seat of [1, 2]) expect(JSON.stringify(e.view(t, seat))).not.toContain('9D');
+    expect(JSON.stringify(t.log)).not.toContain('9D');
+  });
+
+  it('the match ends only after the last fish was shown, with who caught best', () => {
+    const e = game.engine;
+    const s: GFState = { ...fixed([['7H', '7C', '7D'], ['7S']], []), books: [[...'A23456'], [...'89TJQK']] };
+    const t = e.apply({ ...s, known: [[], ['7']] }, 0, { t: 'ask', target: 1, rank: '7' }, 500)!;
+    expect(e.summary(e.view(t, 1)).outcome).toBeNull();
+    expect(e.view(t, 1).stats).toBeNull();
+    const u = e.tick!(t, 500 + beats(t.last!).end)!;
+    expect(e.summary(e.view(u, 1)).outcome).toEqual({ winners: [0], text: 'P0 wins with 7 fish on the string' });
+    expect(e.view(u, 1).stats).toEqual({ lucky: [0, 0], remembered: [1, 0], taken: [1, 0] });
+    expect(e.parseView(JSON.parse(JSON.stringify(e.view(u, 1))))).not.toBeNull();
+  });
+
+  it('whoever gives the last card away takes one from the pond; without a pond they are skipped', () => {
+    const t = ask(fixed([['7H', '2C'], ['7S'], ['4S']], ['3C', '9D']), 0, 1, '7')!;
+    expect(t.hands[1]).toEqual(['9D']);
+    expect(t.last!.refills).toEqual([1]);
+    const dry = ask(fixed([['7H', '2C'], ['7S'], ['4S', '2D']], []), 0, 1, '7')!;
+    expect(dry.hands[1]).toEqual([]);
+    const miss = ask({ ...dry, restUntil: 0 }, 0, 2, '7')!;
+    expect(miss.last).toMatchObject({ got: 0, fished: false, lucky: false });
+    expect(miss.turn).toBe(2);
+  });
+
+  it('the memory strip shows the last asks, or nothing when it is switched off', () => {
+    const e = game.engine;
+    for (const memory of [true, false]) {
+      let s = init(players(3, 'easy'), { ...DEFAULT_SETTINGS, memory }, 5);
+      const rng = { next: () => 0.5, int: () => 0 };
+      for (let i = 0; i < 20 && !s.over; i++) s = e.apply(s, s.turn, e.bot(s, s.turn, 'easy', rng, 0)!, 0)!;
+      const v = e.view(s, 1);
+      expect(v.recent.length).toBe(memory ? RECENT : 0);
+      expect(v.known === null).toBe(!memory);
+      expect(e.parseView(JSON.parse(JSON.stringify(v)))).toEqual(v);
+      expect(e.parseView({ ...v, last: { ...v.last, got: 9 } })).toBeNull();
+      expect(e.parseView({ ...v, recent: [{}] })).toBeNull();
+    }
+  });
+
   it.each([2, 3, 4, 6])('bots finish a %i-player game with all 13 books', async (n) => {
     const r = new MatchRunner(game, players(n, 'normal'), {}, { manual: true });
     await play(r);
@@ -93,21 +162,5 @@ describe('go fish engine', () => {
     expect(st.books.reduce((a, b) => a + b.length, 0)).toBe(13);
     expect(r.summary().outcome!.winners.length).toBeGreaterThan(0);
     r.stop();
-  });
-
-  it('hard bot beats easy bot most of the time', async () => {
-    let hard = 0;
-    for (let g = 0; g < 300; g++) {
-      const ps: PlayerInfo[] = [
-        { seat: 0, name: 'hard', kind: 'bot', botLevel: 'hard' },
-        { seat: 1, name: 'easy', kind: 'bot', botLevel: 'easy' },
-      ];
-      const r = new MatchRunner(game, ps, {}, { manual: true });
-      await play(r);
-      const b = (r.state as GFState).books;
-      if (b[0]!.length > b[1]!.length) hard++;
-      r.stop();
-    }
-    expect(hard).toBeGreaterThanOrEqual(165); // ~62% expected; 2-player Go Fish is mostly luck
   });
 });

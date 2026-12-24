@@ -1,0 +1,141 @@
+/* Klondike Solitaire "Window Seat": linen, wood and rain. Light theme; everything scoped to this game. */
+html[data-game="solitaire"] {
+  --bg: #d9cdb4;
+  --bg-2: #e8dfc9;
+  --panel: #fbf6ea;
+  --panel-2: #f3ebd8;
+  --input-bg: #fbf6ea;
+  --border: #5f4730;
+  --border-soft: rgba(95, 71, 48, .25);
+  --text: #33302a;
+  --dim: #5e5747;
+  --accent: #93391f;
+  --accent-ink: #fff8ea;
+  --danger: #93291c;
+  --warn: #7a5200;
+  --ws-title: 'Averia Serif Libre', Georgia, serif;
+  --font: 'Bitter', Georgia, serif;
+  --font-display: 'Averia Serif Libre', Georgia, serif;
+  --radius: 10px;
+  color-scheme: light;
+  background-color: #d9cdb4;
+}
+html[data-game="solitaire"] body {
+  background: repeating-linear-gradient(0deg, rgba(95, 71, 48, .09) 0 1px, transparent 1px 5px), repeating-linear-gradient(90deg, rgba(95, 71, 48, .06) 0 1px, transparent 1px 5px), #d9cdb4;
+}
+html[data-game="solitaire"] :is(h1, h2, h3, .modal-title) { font-family: var(--ws-title); font-weight: 700; letter-spacing: 0; text-shadow: none; }
+html[data-game="solitaire"] .modal-title { font-size: 1.5rem; }
+html[data-game="solitaire"] .mbar-status { font-weight: 600; }
+/* It is always your turn here: no pulsing. */
+html[data-game="solitaire"] .mbar-status.my-turn { color: var(--dim); animation: none; }
+html[data-game="solitaire"] .match .strip { display: none; }
+
+html[data-game="solitaire"] :is(.btn, .icon-btn, .modal-close) { background: #fbf6ea; border: 1.5px solid #5f4730; border-radius: 10px; color: #33302a; box-shadow: 0 2px 0 rgba(95, 71, 48, .45); }
+html[data-game="solitaire"] .btn { font-weight: 700; }
+html[data-game="solitaire"] :is(.btn, .icon-btn):hover:not(:disabled) { background: #fff; border-color: #5f4730; }
+html[data-game="solitaire"] :is(.btn, .icon-btn):active:not(:disabled) { transform: translateY(2px); box-shadow: none; }
+html[data-game="solitaire"] .btn:disabled { opacity: 1; color: #6c6452; background: #e3d8c0; border-color: #a8987a; box-shadow: none; }
+html[data-game="solitaire"] .btn.primary { background: #55684a; border-color: #333f2c; color: #fffaf0; box-shadow: 0 2px 0 #333f2c; }
+html[data-game="solitaire"] .btn.primary:hover:not(:disabled) { background: #62774f; border-color: #333f2c; }
+html[data-game="solitaire"] .btn.danger { color: #93291c; border-color: #93291c; }
+html[data-game="solitaire"] .btn.danger:hover:not(:disabled) { background: #f8e2d6; color: #93291c; border-color: #93291c; }
+html[data-game="solitaire"] .backdrop { background: rgba(51, 44, 34, .5); }
+html[data-game="solitaire"] .modal { background: #f3ebd8; border: 1.5px solid #5f4730; box-shadow: 0 18px 40px rgba(51, 40, 24, .4); }
+html[data-game="solitaire"] :is(.name-input, .code-input, .chat-input) { border: 1.5px solid #a8987a; }
+html[data-game="solitaire"] .seg { border: 1.5px solid #a8987a; background: #fbf6ea; color: #33302a; }
+html[data-game="solitaire"] .seg.on { background: #55684a; border-color: #333f2c; color: #fffaf0; }
+html[data-game="solitaire"] .seg.on * { color: inherit; }
+html[data-game="solitaire"] .field-label { text-transform: none; letter-spacing: 0; font-size: .9rem; }
+html[data-game="solitaire"] .switch { border-color: #5f4730; }
+html[data-game="solitaire"] .panel { border: 1.5px solid #5f4730; box-shadow: none; background: #f3ebd8; }
+html[data-game="solitaire"] .toast { background: #fbf6ea; border-color: #5f4730; }
+
+/* ---- action bar ---- */
+html[data-game="solitaire"] .card-bar { background: #8a6a48; border-top: 2px solid #5f4730; }
+html[data-game="solitaire"] .card-bar .btn { min-height: 48px; min-width: 0; padding: 4px 6px; }
+@media not all and (orientation: landscape) and (max-height: 520px) {
+  /* Fixed height: the table must not jump when the buttons go. */
+  html[data-game="solitaire"] .card-bar { height: calc(68px + env(safe-area-inset-bottom)); justify-content: center; }
+  html[data-game="solitaire"] .card-bar-row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); width: 100%; max-width: 480px; margin: 0 auto; gap: 8px; }
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  html[data-game="solitaire"] .match { grid-template-columns: minmax(0, 1fr); }
+  html[data-game="solitaire"] .card-bar { width: 118px; border-top: 0; border-left: 2px solid #5f4730; }
+}
+
+/* ---- the window ---- */
+html[data-game="solitaire"] .ws-window { position: absolute; overflow: hidden; background: #b9c8c8; }
+html[data-game="solitaire"] .ws-window > * { position: absolute; inset: 0; width: 100%; height: 100%; transition: opacity 2.5s; }
+html[data-game="solitaire"] .ws-window .am { background: linear-gradient(#93a9ae, #d3dbd6 70%); }
+html[data-game="solitaire"] .ws-window .noon { background: linear-gradient(#7fa3b3, #e6e6d2 75%); }
+html[data-game="solitaire"] .ws-window .pm { background: linear-gradient(#4d5a80, #c98a6b 62%, #f0c27a 85%); }
+html[data-game="solitaire"] .ws-window .dusk { background: #1f2745; }
+html[data-game="solitaire"] .ws-window .rain { inset: -130px 0 0; height: auto; background-repeat: repeat; will-change: transform; }
+html[data-game="solitaire"] .ws-window .far {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='90' height='120'%3E%3Cpath d='M12 8l-3 14M50 30l-3 14M78 62l-3 14M30 80l-3 14M64 100l-3 14' stroke='%23edf3f3' stroke-width='1' opacity='.75'/%3E%3C/svg%3E");
+  animation: ws-rain 1.5s linear infinite;
+}
+html[data-game="solitaire"] .ws-window .near {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='130' height='120'%3E%3Cpath d='M20 20l-5 24M88 70l-5 24M120 4l-5 24' stroke='%23ffffff' stroke-width='1.6' opacity='.7'/%3E%3C/svg%3E");
+  animation: ws-rain .95s linear infinite;
+}
+@keyframes ws-rain { from { transform: translateY(0); } to { transform: translateY(120px); } }
+html[data-game="solitaire"] .ws-window .bars {
+  background: linear-gradient(#8a6a48, #8a6a48) 50% 0 / 7px 100% no-repeat, linear-gradient(#5f4730, #5f4730) 0 0 / 100% 3px no-repeat;
+  box-shadow: inset 0 3px 8px rgba(51, 40, 24, .35);
+}
+html[data-game="solitaire"] .ws-window.upright .bars { background: linear-gradient(#8a6a48, #8a6a48) 50% 0 / 7px 100% no-repeat, linear-gradient(#8a6a48, #8a6a48) 0 50% / 100% 7px no-repeat; }
+@media (prefers-reduced-motion: reduce) { html[data-game="solitaire"] .ws-window .rain { animation: none; } }
+
+/* ---- notes over the table ---- */
+html[data-game="solitaire"] .ws-note {
+  position: absolute; z-index: 3; left: 10px; right: 10px; bottom: 10px; margin: 0 auto; width: fit-content; max-width: 440px; padding: 9px 14px;
+  background: #33302a; color: #fff6e2; border-radius: 10px; font-size: .95rem; line-height: 1.35; font-weight: 600; pointer-events: none;
+}
+html[data-game="solitaire"] :is(.ws-stuck, .coach) {
+  position: absolute; z-index: 4; left: 10px; right: 10px; bottom: 10px; margin: 0 auto; max-width: 420px; padding: 14px 16px;
+  background: #fbf6ea; border: 1.5px solid #5f4730; border-radius: 12px; box-shadow: 0 10px 26px rgba(51, 40, 24, .35);
+}
+html[data-game="solitaire"] :is(.ws-stuck h3, .coach-step) { margin: 0; font: 700 1.35rem/1.15 var(--ws-title); }
+html[data-game="solitaire"] :is(.ws-stuck p, .coach-text) { margin: 6px 0 12px; line-height: 1.4; }
+html[data-game="solitaire"] .ws-row { display: flex; gap: 8px; }
+html[data-game="solitaire"] .ws-row .btn { flex: 1 1 0; padding: 6px 8px; line-height: 1.15; }
+html[data-game="solitaire"] .coach-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+html[data-game="solitaire"] .coach-dots { color: var(--accent); font-size: .8rem; }
+
+/* ---- menu ---- */
+html[data-game="solitaire"] .ws-menu { display: grid; gap: 10px; margin: 10px 0 4px; }
+html[data-game="solitaire"] .ws-habits .toggle { margin-top: 10px; }
+html[data-game="solitaire"] .ws-giveup { margin-top: 14px; padding-top: 14px; border-top: 1.5px dashed rgba(95, 71, 48, .4); }
+html[data-game="solitaire"] .ws-giveup .btn { width: 100%; }
+
+/* ---- title art ---- */
+html[data-game="solitaire"] .menu { max-width: none; }
+html[data-game="solitaire"] .ws-hero { width: 100%; max-width: 460px; margin: 0 auto; }
+html[data-game="solitaire"] .ws-hero svg { display: block; width: 100%; height: auto; border: 1.5px solid #5f4730; border-radius: 12px; }
+html[data-game="solitaire"] .ws-hero .title { font-family: var(--ws-title); font-weight: 700; }
+html[data-game="solitaire"] .ws-hero .small { font-family: var(--font); font-weight: 700; }
+html[data-game="solitaire"] .ws-hero .steam { animation: ws-steam 3.2s ease-in-out infinite alternate; }
+@keyframes ws-steam { from { opacity: .35; transform: translateY(3px); } to { opacity: .9; transform: none; } }
+@media (prefers-reduced-motion: reduce) { html[data-game="solitaire"] .ws-hero .steam { animation: none; } }
+@media (orientation: landscape) and (max-height: 520px) { html[data-game="solitaire"] .ws-hero { max-width: 320px; } }
+
+/* ---- results ---- */
+html[data-game="solitaire"] .ws-res { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+html[data-game="solitaire"] .ws-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+html[data-game="solitaire"] .ws-grid section { padding: 10px 12px; background: #fbf6ea; border: 1.5px solid #c3b494; border-radius: 10px; }
+html[data-game="solitaire"] .ws-grid section.new { background: #e6ecd6; border-color: #55684a; }
+html[data-game="solitaire"] .ws-grid h4 { margin: 0; font: 700 .85rem var(--font); color: var(--dim); }
+html[data-game="solitaire"] .ws-grid p { margin: 0; font-size: .9rem; line-height: 1.3; }
+html[data-game="solitaire"] .ws-grid .big { font: 700 1.8rem/1.2 var(--ws-title); }
+html[data-game="solitaire"] .ws-line { margin: 0; font-size: .95rem; }
+html[data-game="solitaire"] .ws-progress { height: 14px; border: 1.5px solid #5f4730; border-radius: 7px; background: #fbf6ea; overflow: hidden; }
+html[data-game="solitaire"] .ws-progress i { display: block; height: 100%; background: #6b7f5e; }
+@media (orientation: landscape) and (max-height: 520px) { html[data-game="solitaire"] .ws-grid { grid-template-columns: repeat(4, 1fr); } }
+html[data-game="solitaire"] .toggle input:checked + .switch { background: #55684a; border-color: #333f2c; }
+@media (orientation: landscape) and (max-height: 520px) {
+  html[data-game="solitaire"] .modal { width: min(560px, 100%); }
+  html[data-game="solitaire"] .ws-menu { grid-template-columns: 1fr 1fr; }
+  html[data-game="solitaire"] .modal-head { padding: 8px 14px 4px; }
+  html[data-game="solitaire"] .modal-foot { padding: 8px 14px 10px; }
+}
