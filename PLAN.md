@@ -207,3 +207,7 @@ Approved rule decisions, to be done in each game's own pass:
 - The window is a DOM layer behind the canvas, moved by CSS only; the static layer leaves a hole for it.
 - Extra details of the approved rules: the joker lock is lifted for the card turned up by the deal and when no other card can be drawn;
   the twin of a card just taken cannot be thrown either (two packs).
+- Hard bot: `distance.ts` counts the cards a hand still lacks and which cards would help; the bot keeps the hand closest to declaring
+  with the most unseen helpful cards, takes the open card only for a clear gain, and drops a first hand lacking 4 or more when three or
+  more players are in. Against Normal in Pool 101 (fresh seeds): 63% heads-up (was 49%), 53 / 47 / 46 / 43% with 3 to 6 players
+  (was 29 / 23 / 19 / 18%). Weighing safe discards beyond a small tie-breaker brought nothing measurable.
