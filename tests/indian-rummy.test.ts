@@ -8,11 +8,18 @@ import {
   parseAction,
   parseSettings,
   parseView,
+  summary,
+  takenOpen,
   tick,
   view,
   type IRSettings,
   type IRState,
 } from '../src/games/indian-rummy/engine';
+import { botMove, findDeclaration } from '../src/games/indian-rummy/bot';
+import { describeGroup, findFinish, groupBySuit, groupProblem, handNeeds, handPoints, suggestGroups } from '../src/games/indian-rummy/hand';
+import { dropSpot, layoutHand, moveCard, tableLayout, type Box } from '../src/games/indian-rummy/layout';
+import { seatStats } from '../src/games/indian-rummy/results';
+import { makeRng } from '../src/games/rng';
 import { bestGrouping, classifyGroup, isPureSequence, isSequence, isSet, validateDeclaration } from '../src/games/indian-rummy/melds';
 import type { BotLevel, PlayerInfo } from '../src/games/types';
 import { MatchRunner } from '../src/shell/runner';
@@ -259,6 +266,9 @@ describe('indian rummy engine', () => {
     const p1 = apply(s201, 0, { t: 'drop' }, 2000)!;
     expect(p1.scores[0]).toBe(25);
     let p2 = apply(p1, 1, { t: 'drawDeck' }, 2100)!;
+    p2 = apply(p2, 1, { t: 'discard', card: p2.hands[1]![0]! }, 2150)!;
+    p2 = apply(p2, 2, { t: 'drawDeck' }, 2160)!;
+    p2 = apply(p2, 2, { t: 'discard', card: p2.hands[2]![0]! }, 2170)!;
     p2 = apply(p2, 1, { t: 'drop' }, 2200)!;
     expect(p2.scores[1]).toBe(50);
   });
@@ -493,5 +503,262 @@ describe('indian rummy bot matches', () => {
       r.stop();
     }
     expect(hardWins).toBeGreaterThanOrEqual(9);
+  });
+});
+
+describe('indian rummy house rules (approved for the polish pass)', () => {
+  const COMPLETE = ['2H', '3H', '4H', '5S', '6S', '7S', '9D', '9C', '9H', 'KS', 'KH', 'KD', 'KC'];
+  const JUNK = ['2D', '4D', '7D', '9S', 'JC', 'QH', 'TC', '3S', '5C', '8H', '2S', '3C', '8D'];
+  const base = (o: Partial<IRState> = {}) => fixedState([COMPLETE, JUNK], { wildRank: 'A', wildCard: 'AD', deck: ['6C', 'JD'], open: ['4C'], openDealt: false, ...o });
+
+  it('lets a player drop only before drawing', () => {
+    for (const t of ['drawDeck', 'drawOpen'] as const) {
+      const drawn = apply(base(), 0, { t }, 2000)!;
+      expect(drawn.drawn).toBe(true);
+      expect(apply(drawn, 0, { t: 'drop' }, 2100)).toBeNull();
+    }
+    expect(apply(base(), 0, { t: 'drop' }, 2000)!.scores[0]).toBe(20);
+    expect(apply(base({ hasDrawn: [true, true] }), 0, { t: 'drop' }, 2000)!.scores[0]).toBe(40);
+  });
+
+  it('does not take back the card just picked from the open pile', () => {
+    const s = apply(base(), 0, { t: 'drawOpen' }, 2000)!;
+    expect(takenOpen(s)).toBe('4C');
+    expect(apply(s, 0, { t: 'discard', card: '4C' }, 2100)).toBeNull();
+    // finishing with it is a discard too
+    const groups = [['2H', '3H', '4H'], ['5S', '6S', '7S'], ['9D', '9C', '9H'], ['KS', 'KH', 'KD', 'KC']];
+    expect(apply(s, 0, { t: 'declare', discard: '4C', groups }, 2100)).toBeNull();
+    // any other card is fine, and the lock is gone on the next turn
+    let n = apply(s, 0, { t: 'discard', card: 'KC' }, 2100)!;
+    expect(n.turn).toBe(1);
+    n = apply(n, 1, { t: 'drawDeck' }, 2200)!;
+    n = apply(n, 1, { t: 'discard', card: '2D' }, 2300)!;
+    n = apply(n, 0, { t: 'drawDeck' }, 2400)!;
+    expect(takenOpen(n)).toBeNull();
+    expect(apply(n, 0, { t: 'discard', card: '4C' }, 2500)).not.toBeNull();
+  });
+
+  it('locks the twin of a picked card too (two packs)', () => {
+    const s = apply(base({ hands: [['4C', ...COMPLETE.slice(1)], JUNK] }), 0, { t: 'drawOpen' }, 2000)!;
+    expect(s.hands[0]!.filter((c) => c === '4C').length).toBe(2);
+    expect(apply(s, 0, { t: 'discard', card: '4C' }, 2100)).toBeNull();
+  });
+
+  it('keeps a thrown joker on the pile, but lets the card turned up by the deal be taken', () => {
+    for (const joker of ['AS', 'X1']) {
+      const thrown = base({ open: ['4C', joker] });
+      expect(view(thrown, 0).openLocked).toBe(true);
+      expect(apply(thrown, 0, { t: 'drawOpen' }, 2000)).toBeNull();
+      expect(apply(thrown, 0, { t: 'drawDeck' }, 2000)).not.toBeNull();
+      const dealt = base({ open: [joker], openDealt: true });
+      expect(view(dealt, 0).openLocked).toBe(false);
+      expect(apply(dealt, 0, { t: 'drawOpen' }, 2000)).not.toBeNull();
+    }
+    // Throwing a joker onto the pile locks it for the next player.
+    let s = apply(base({ hands: [['AS', ...COMPLETE.slice(1)], JUNK] }), 0, { t: 'drawDeck' }, 2000)!;
+    s = apply(s, 0, { t: 'discard', card: 'AS' }, 2100)!;
+    expect(apply(s, 1, { t: 'drawOpen' }, 2200)).toBeNull();
+  });
+
+  it('never leaves a player without a card to draw', () => {
+    const s = base({ deck: [], open: ['AS'] });
+    expect(view(s, 0).openLocked).toBe(false);
+    for (const level of ['easy', 'normal', 'hard'] as const) {
+      const a = botMove(view(s, 0), s.open, s.lastOpenPick, 0, level, makeRng(1))!;
+      expect(apply(s, 0, a, 2000)).not.toBeNull();
+    }
+  });
+
+  it('gives timed-out players a legal discard after taking the open card', () => {
+    const s = apply(base({ turnTimer: 30 }), 0, { t: 'drawOpen' }, 2000)!;
+    const out = tick(s, 2000 + 31000)!;
+    expect(out.last!.kind).toBe('timeout');
+    expect(out.last!.card).not.toBe('4C');
+    expect(out.hands[0]!.length).toBe(13);
+    expect(out.hands[0]).toContain('4C');
+  });
+
+  it('bots only make legal moves around locked cards', () => {
+    // The only spare card is the one just taken: finish with another card if a run or set can spare one.
+    const hand = ['2H', '3H', '4H', '5S', '6S', '7S', '8S', '9D', '9C', '9H', 'KS', 'KH', 'KD', '4C'];
+    expect(findDeclaration(hand, 'A')!.discard).toBe('4C');
+    const other = findDeclaration(hand, 'A', '4C');
+    expect(other === null || other.discard !== '4C').toBe(true);
+    const s = base({ hands: [hand.slice(0, 13), JUNK], drawn: true, last: { seat: 0, kind: 'drawOpen', card: '4C' } });
+    const now = { ...s, hands: [hand, JUNK] };
+    for (const level of ['easy', 'normal', 'hard'] as const) {
+      const a = botMove(view(now, 0), now.open, now.lastOpenPick, 0, level, makeRng(5))!;
+      expect(apply(now, 0, a, 2100)).not.toBeNull();
+    }
+  });
+
+  it('every bot move is legal over many deals, also when the turn limit plays for a person', () => {
+    let taken = 0;
+    for (let seed = 1; seed <= 24; seed++) {
+      const n = 2 + (seed % 5);
+      let s = init(players(n), parseSettings({ mode: 'deals2' }), seed, 0);
+      const rng = makeRng(seed);
+      let guard = 0;
+      while (s.phase !== 'over' && guard++ < 4000) {
+        if (s.phase === 'dealOver') {
+          s = apply(s, 0, { t: 'next' }, 0)!;
+          continue;
+        }
+        const level = (['easy', 'normal', 'hard'] as const)[(seed + s.turn) % 3]!;
+        const a = botMove(view(s, s.turn), s.open, s.lastOpenPick, s.turn, level, rng)!;
+        if (a.t === 'drawOpen') taken++;
+        const next = apply(s, s.turn, a, 0);
+        expect(next, JSON.stringify(a)).not.toBeNull();
+        s = next!;
+        expect(parseView(JSON.parse(JSON.stringify(view(s, s.turn))))).not.toBeNull();
+      }
+      expect(s.phase).toBe('over');
+      expect(s.history.length).toBe(2);
+    }
+    expect(taken).toBeGreaterThan(20);
+  });
+
+  it('records each deal for the score ticket', () => {
+    let s = base({ deck: ['JC'] });
+    s = { ...s, hands: [COMPLETE.slice(), JUNK.slice(), JUNK.slice()], names: ['A', 'B', 'C'] } as IRState;
+    for (const k of ['scores', 'dealPoints', 'turns', 'consecutiveTimeouts'] as const) s = { ...s, [k]: [0, 0, 0] };
+    for (const k of ['dropped', 'invalidDeclared', 'eliminated', 'hasDrawn'] as const) s = { ...s, [k]: [false, false, false] };
+    s = apply({ ...s, turn: 1, lastOpenPick: [null, null, null] }, 1, { t: 'drop' }, 0)!;
+    s = apply({ ...s, turn: 0 }, 0, { t: 'drawDeck' }, 0)!;
+    s = apply(s, 0, { t: 'declare', discard: 'JC', groups: [['2H', '3H', '4H'], ['5S', '6S', '7S'], ['9D', '9C', '9H'], ['KS', 'KH', 'KD', 'KC']] }, 0)!;
+    expect(s.phase).toBe('dealOver');
+    expect(s.history).toEqual([{ points: [0, 20, 80], winner: 0, declared: true, turns: 1, saved: [0, 60, 0] }]);
+    expect(seatStats(s.history, 3)).toEqual([
+      { dealsWon: 1, fastest: 1, saved: 0 },
+      { dealsWon: 0, fastest: null, saved: 60 },
+      { dealsWon: 0, fastest: null, saved: 0 },
+    ]);
+    const v = view(s, 1);
+    expect(parseView(JSON.parse(JSON.stringify(v)))).toEqual(v);
+    expect(parseView({ ...v, history: [{ ...v.history[0]!, points: [0] }] })).toBeNull();
+    expect(parseView({ ...v, openLocked: 1 })).toBeNull();
+    expect(summary(v).toAct).toEqual([0, 1, 2]);
+    expect(summary(v).quiet).toBe(true);
+  });
+
+  it('explains why the match ended', () => {
+    const pool = apply(base({ scores: [90, 5] }), 0, { t: 'drop' }, 0)!;
+    expect(summary(view(pool, null)).outcome).toEqual({ winners: [1], text: 'P1 finished on 5 points. Everyone else reached 101 and is out.' });
+    const deals = apply({ ...base({ scores: [1, 5], deal: 2 }), mode: 'deals2' }, 0, { t: 'drop' }, 0)!;
+    expect(summary(view(deals, null)).outcome!.text).toBe('P1 has the lowest total after 2 deals: 5 points.');
+  });
+});
+
+describe('indian rummy hand reading', () => {
+  it('says in plain words why a group does not count', () => {
+    const why = (c: string[], w = '9') => groupProblem(c, w)[0];
+    expect(why(['4H'])).toBe('Needs 2 more');
+    expect(why(['4H', '5H'])).toBe('Needs 1 more');
+    expect(why(['4H', '4S'])).toBe('Needs 1 more');
+    expect(why(['4H', 'KS'])).toBe('No match');
+    expect(why(['5H', '7H', '8H'])).toBe('Missing 6♥');
+    expect(why(['5H', '8H', 'JH'])).toBe('4 cards missing');
+    expect(why(['QH', 'KH', '2H'], '9')).toBe('9 cards missing');
+    expect(why(['KH', 'AH', '2H'])).toBe('No run over K, A, 2');
+    expect(why(['7H', '7H', '7S'])).toBe('Two 7♥ in one group');
+    expect(why(['4H', '4H', '5H'])).toBe('Two 4♥ in one group');
+    expect(why(['7H', '7S', '7D', '7C', 'X1'])).toBe('A set is 4 cards at most');
+    expect(why(['4H', '5S', '6H'])).toBe('Mixed suits');
+    expect(why(['X1'])).toBe('Fits any group');
+    for (const c of [['4H'], ['4H', '5H'], ['KH', 'AH', '2H'], ['4H', 'KS', '7D']]) {
+      expect(describeGroup(c, '9').title.join(' ')).not.toMatch(/invalid/i);
+    }
+    expect(describeGroup(['4H', '5H', '6H'], '9').title[0]).toBe('Pure run');
+  });
+
+  it('tracks what a declaration still needs, the points at risk and the card to finish with', () => {
+    expect(handNeeds([['2H', '3H', '4H'], ['5S', 'X1', '7S'], ['KS', 'KH']], 'A')).toEqual({ pure: true, second: true, grouped: 6 });
+    expect(handNeeds([['2H', 'X2', '4H'], ['5S', 'X1', '7S']], 'A')).toEqual({ pure: false, second: false, grouped: 6 });
+    const hand = ['2H', '3H', '4H', '5S', 'X1', '7S', 'KS', 'KH', 'KD', '8C', '4D', '2C', '9D'];
+    expect(handPoints(hand, 'A')).toBe(23);
+    expect(handPoints([...hand, 'QC'], 'A')).toBe(23);
+    const groups = [['2H', '3H', '4H'], ['5S', '6S', '7S'], ['9D', '9C', '9H'], ['KS', 'KH', 'KD', 'KC'], ['8D']];
+    expect(findFinish(groups, 'A', null)).toEqual([4, 0]);
+    expect(findFinish(groups, 'A', '8D')).toBeNull();
+    expect(findFinish([...groups.slice(0, 3), ['KS', 'KH', '8D', 'KD', 'KC']], 'A', null)).toEqual([3, 2]);
+  });
+
+  it('sorting never loses or invents a card', () => {
+    const rng = makeRng(3);
+    for (let i = 0; i < 60; i++) {
+      const s = init(players(2 + (i % 5)), parseSettings({}), rng.int(1e6), 0);
+      const hand = [...s.hands[0]!, s.deck[0]!];
+      for (const gs of [suggestGroups(hand, s.wildRank), groupBySuit(hand, s.wildRank)]) {
+        expect(gs.flat().sort()).toEqual(hand.slice().sort());
+        expect(gs.every((g) => g.length > 0)).toBe(true);
+      }
+      // suggested runs and sets come first and stay valid after jokers are put in place
+      const ok = suggestGroups(hand, s.wildRank).map((g) => classifyGroup(g, s.wildRank) !== 'invalid');
+      expect(ok.lastIndexOf(true)).toBeLessThanOrEqual(ok.filter(Boolean).length);
+    }
+    expect(suggestGroups(['JS', 'KS', 'AS', '5C'], '5')[0]).toEqual(['JS', '5C', 'KS', 'AS']);
+  });
+});
+
+describe('indian rummy layout', () => {
+  const SIZES: [number, number][] = [[320, 440], [360, 515], [390, 720], [430, 800], [448, 270], [568, 268], [620, 312], [780, 340], [768, 900], [1024, 640], [1280, 675], [1920, 950]];
+  const hit = (a: Box, b: Box) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+  it.each(SIZES)('nothing overlaps or leaves the table at %i x %i', (w, hgt) => {
+    for (let n = 1; n <= 5; n++) {
+      const l = tableLayout(w, hgt, n);
+      const ph = l.pileW * 1.4;
+      const pile = (p: { x: number; y: number }): Box => ({ x: p.x - l.pileW / 2 - 5, y: p.y - ph / 2 - 5, w: l.pileW + 10, h: ph + 5 + 19 });
+      const parts: [string, Box][] = [
+        ...l.opps.map((b, i): [string, Box] => [`opp${i}`, b]),
+        ['wild', pile(l.wild)], ['deck', pile(l.deck)], ['open', pile(l.open)],
+        ['prompt', l.prompt], ['me', l.me], ['hand', l.hand], ['help', l.help],
+      ];
+      if (l.ticket) parts.push(['ticket', l.ticket]);
+      if (l.chai) parts.push(['chai', l.chai]);
+      if (l.kind === 'side') parts.push(['sign', l.sign]);
+      for (const [name, b] of parts) {
+        expect(b.x >= 0 && b.y >= 0 && b.x + b.w <= w && b.y + b.h <= hgt, `${name} inside (${n})`).toBe(true);
+      }
+      for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) expect(hit(parts[i]![1], parts[j]![1]), `${parts[i]![0]} / ${parts[j]![0]} (${n})`).toBe(false);
+    }
+  });
+
+  it.each(SIZES)('hands of any shape fit at %i x %i', (w, hgt) => {
+    const box = tableLayout(w, hgt, 5).hand;
+    for (const sizes of [[13], [14], [4, 4, 3, 2], [3, 3, 3, 4, 1], [5, 5, 4], [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], [3, 3, 2, 2, 2, 1, 1], [10, 1, 1, 1, 1]]) {
+      const l = layoutHand(sizes, box);
+      const ch = l.cw * 1.4;
+      l.groups.forEach((g) => {
+        expect(g.x).toBeGreaterThanOrEqual(box.x - 0.5);
+        expect(g.x + g.w).toBeLessThanOrEqual(box.x + box.w + 0.5);
+        expect(g.cy - ch / 2 - l.lift).toBeGreaterThanOrEqual(box.y - 0.5);
+        expect(g.cy + ch / 2 + l.labelH).toBeLessThanOrEqual(box.y + box.h + 0.5);
+      });
+    }
+  });
+
+  it('shows a wide strip of every card on phones', () => {
+    const strip = (w: number, hgt: number, sizes: number[]) => layoutHand(sizes, tableLayout(w, hgt, 3).hand).groups[0]!.step;
+    expect(strip(360, 515, [4, 4, 3, 2])).toBeGreaterThanOrEqual(26);
+    expect(strip(620, 312, [4, 4, 3, 2])).toBeGreaterThanOrEqual(24);
+  });
+
+  it('drops a card where the finger points', () => {
+    const box = tableLayout(360, 515, 3).hand;
+    const sizes = [4, 4, 3, 3];
+    const l = layoutHand(sizes, box);
+    const g1 = l.groups[1]!;
+    const from = { group: 0, index: 1 };
+    expect(dropSpot(l, sizes, { x: g1.x + 1, y: g1.cy }, from)).toEqual({ group: 1, index: 0, fresh: false });
+    expect(dropSpot(l, sizes, { x: g1.x + g1.w - 2, y: g1.cy }, from)).toEqual({ group: 1, index: 4, fresh: false });
+    expect(dropSpot(l, sizes, { x: l.groups[0]!.x + 2, y: l.groups[0]!.cy }, from)).toEqual({ group: 0, index: 0, fresh: false });
+    expect(dropSpot(l, sizes, { x: g1.x - l.gap / 2, y: g1.cy }, from)).toEqual({ group: 1, index: 0, fresh: true });
+    expect(dropSpot(l, sizes, { x: 359, y: 510 }, from)!.fresh).toBe(true);
+
+    const gs = [['a', 'b'], ['c'], ['d', 'e']];
+    expect(moveCard(gs, { group: 0, index: 0 }, { group: 2, index: 1, fresh: false })).toEqual([['b'], ['c'], ['d', 'a', 'e']]);
+    expect(moveCard(gs, { group: 1, index: 0 }, { group: 3, index: 0, fresh: true })).toEqual([['a', 'b'], ['d', 'e'], ['c']]);
+    expect(moveCard(gs, { group: 1, index: 0 }, { group: 0, index: 2, fresh: false })).toEqual([['a', 'b', 'c'], ['d', 'e']]);
   });
 });

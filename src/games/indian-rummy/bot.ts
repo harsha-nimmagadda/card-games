@@ -1,6 +1,6 @@
 import { isJoker, makeCard, rankHigh, rankOf, SUITS, type Card, type Suit } from '../../cards/deck';
 import type { BotLevel, Rng, Seat } from '../types';
-import type { IRAction, IRView } from './engine';
+import { takenOpen, type IRAction, type IRView } from './engine';
 import { bestGrouping, cardPoints, isWildJoker, validateDeclaration, visualGrouping } from './melds';
 
 function removeOne(hand: readonly Card[], card: Card): Card[] {
@@ -11,19 +11,20 @@ function removeOne(hand: readonly Card[], card: Card): Card[] {
   return out;
 }
 
-/** Check if a 14-card hand can discard 1 card and make a valid 13-card declaration. */
-export function findDeclaration(hand: readonly Card[], wildRank: string): { discard: Card; groups: Card[][] } | null {
+/** Check if a 14-card hand can discard 1 card (not `locked`) and make a valid 13-card declaration. */
+export function findDeclaration(hand: readonly Card[], wildRank: string, locked: Card | null = null): { discard: Card; groups: Card[][] } | null {
   if (hand.length !== 14) return null;
   const g14 = bestGrouping(hand, wildRank);
-  if (g14.deadwood.length === 1 && validateDeclaration(g14.groups, wildRank)) {
-    return { discard: g14.deadwood[0]!, groups: g14.groups };
+  const [only] = g14.deadwood;
+  if (g14.deadwood.length === 1 && only !== locked && validateDeclaration(g14.groups, wildRank)) {
+    return { discard: only!, groups: g14.groups };
   }
-  if (g14.deadwood.length === 0) {
-    // All 14 cards fit in melds: try dropping one card from any meld (preferring highest points).
+  // All 14 cards fit in melds, or the one spare card may not be thrown: try every other card, dearest first.
+  if (g14.deadwood.length === 0 || (g14.deadwood.length === 1 && only === locked)) {
     const seen = new Set<Card>();
     const cands = hand.slice().sort((a, b) => cardPoints(b, wildRank) - cardPoints(a, wildRank));
     for (const d of cands) {
-      if (seen.has(d)) continue;
+      if (d === locked || seen.has(d)) continue;
       seen.add(d);
       const rem = removeOne(hand, d);
       const g13 = bestGrouping(rem, wildRank);
@@ -194,7 +195,7 @@ export function botMove(
       const g = bestGrouping(hand, wildRank);
       const hasPure = g.groups.length > 0;
       if (jokers === 0 && !hasPure) {
-        const totalCopies = v.names.length <= 2 ? 1 : 2;
+        const totalCopies = v.eliminated.filter((e) => !e).length <= 2 ? 1 : 2;
         const gone = buildGoneCounts(hand, publicOpenPile, v.wildCard);
         const { pureDraws } = liveDrawValue(hand, gone, totalCopies, wildRank);
         if (g.rawPoints >= 66 && pureDraws <= 1) {
@@ -204,32 +205,35 @@ export function botMove(
     }
 
     const canDrawDeck = v.deck > 0 || v.openCount > 1;
-    if (level !== 'easy' && v.open !== null && shouldTakeOpen(hand, v.open, wildRank, level)) {
+    const canTakeOpen = v.open !== null && !v.openLocked;
+    if (level !== 'easy' && canTakeOpen && shouldTakeOpen(hand, v.open!, wildRank, level)) {
       return { t: 'drawOpen' };
     }
     return canDrawDeck ? { t: 'drawDeck' } : { t: 'drawOpen' };
   }
 
   // After drawing (14 cards): check for declaration first.
-  const decl = findDeclaration(hand, wildRank);
+  const locked = takenOpen(v);
+  const decl = findDeclaration(hand, wildRank, locked);
   if (decl) {
     return { t: 'declare', discard: decl.discard, groups: decl.groups };
   }
 
   // Choose discard.
-  const nonJokers = hand.filter((c) => !isWildJoker(c, wildRank));
-  const pool = nonJokers.length > 0 ? nonJokers : hand;
+  const throwable = hand.filter((c) => c !== locked);
+  const nonJokers = throwable.filter((c) => !isWildJoker(c, wildRank));
+  const pool = nonJokers.length > 0 ? nonJokers : throwable;
 
   if (level === 'easy') {
     const g = bestGrouping(hand, wildRank);
-    const dwNonJokers = g.deadwood.filter((c) => !isWildJoker(c, wildRank));
+    const dwNonJokers = g.deadwood.filter((c) => c !== locked && !isWildJoker(c, wildRank));
     const easyPool = dwNonJokers.length > 0 ? dwNonJokers : pool;
     const high = easyPool.filter((c) => cardPoints(c, wildRank) >= 7);
     const pickFrom = high.length > 0 ? high : easyPool;
     return { t: 'discard', card: pickFrom[rng.int(pickFrom.length)]! };
   }
 
-  const totalCopies = v.names.length <= 2 ? 1 : 2;
+  const totalCopies = v.eliminated.filter((e) => !e).length <= 2 ? 1 : 2;
   const gone = level === 'hard' ? buildGoneCounts(hand, publicOpenPile, v.wildCard) : null;
   const nextSeat = level === 'hard' ? nextActiveSeat(v, seat) : seat;
   const nextPicked = level === 'hard' && nextSeat !== seat ? (lastOpenPick[nextSeat] ?? null) : null;

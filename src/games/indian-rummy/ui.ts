@@ -1,1057 +1,903 @@
-import { keysFor, Motion } from '../../cards/anim';
+import { Motion } from '../../cards/anim';
 import { seatColor } from '../../cards/colors';
 import { CardTable, type BarButton } from '../../cards/controls';
-import { cardLabel, sortHand, type Card } from '../../cards/deck';
-import { hitCard, inRect, seatSpots, type Placed, type Pt } from '../../cards/layout';
-import { CARD_RATIO, drawCard, drawPile, drawSeatPlate, drawSlot, feltText, GOLD, pill, roundRect, UI_FONT } from '../../cards/render';
+import { cardLabel, type Card } from '../../cards/deck';
+import { hitCard, inRect, type Placed, type Pt } from '../../cards/layout';
+import { CARD_RATIO, drawCard, drawPile, drawSlot, roundRect } from '../../cards/render';
 import { confirmDialog } from '../../ui/dialog';
+import { h } from '../../ui/dom';
+import { readStore, writeStore } from '../../ui/storage';
 import type { GameUI, Seat, UICtx } from '../types';
-import { modeConfig, type DealSeatInfo, type IRAction, type IRSettings, type IRView } from './engine';
-import { bestGrouping, classifyGroup, isWildJoker, validateDeclaration, visualGrouping, type GroupKind } from './melds';
+import {
+  C,
+  clip,
+  DISPLAY,
+  drawFace,
+  drawGroupLabel,
+  drawLabel,
+  drawLock,
+  drawNameTag,
+  drawPileRing,
+  drawPunch,
+  drawTray,
+  fitting,
+  paintCompartment,
+  SKIN,
+  suitText,
+  textWidth,
+  ticketShape,
+  wrap,
+} from './art';
+import { eventText, INVALID_DECLARE_PENALTY, modeConfig, takenOpen, wildName, type IRAction, type IRSettings, type IRView } from './engine';
+import { describeGroup, findFinish, groupBySuit, handNeeds, handPoints, suggestGroups, type GroupNote, type HandNeeds } from './hand';
+import { dropSpot, layoutHand, moveCard, PILE_LABEL, tableLayout, type Box, type DropSpot, type HandLayout, type TableLayout } from './layout';
+import { bestGrouping, classifyGroup, isWildJoker, validateDeclaration } from './melds';
+import { renderDeal } from './results';
+import { Scenery } from './scenery';
+import { sounds } from './sounds';
 
-interface CardItem {
+interface Item {
   uid: number;
   card: Card;
 }
-
-interface CardHit extends Placed {
-  item: CardItem;
-  groupIdx: number;
-  itemIdx: number;
+interface Hit extends Placed {
+  item: Item;
 }
-
-interface GroupBox {
-  groupIdx: number;
-  x0: number;
-  x1: number;
-  cy: number;
-  cw: number;
-  step: number;
-  len: number;
-  slotsX: number[];
-}
-
-interface DragState {
+interface Drag {
   pointerId: number;
-  startX: number;
-  startY: number;
-  curX: number;
-  curY: number;
-  item: CardItem;
-  fromGroup: number;
-  fromIdx: number;
+  start: Pt;
+  at: Pt;
+  uid: number;
   active: boolean;
+  touch: boolean;
+  /** Layout and sizes when the drag began: targets are read from it, so parting groups never make the target jump. */
+  layout: HandLayout;
+  sizes: number[];
+  from: { group: number; index: number };
+  spot: DropSpot | null;
+  overPile: boolean;
+  /** Above the hand: start a new group at the end. */
+  above: boolean;
+}
+interface Flight {
+  card: Card | null;
+  from: Placed;
+  to: Placed;
+  start: number;
+  toOpen: boolean;
+}
+/** What the player's own hand looks like right now; worked out once per change, not per frame. */
+interface Reading {
+  notes: GroupNote[];
+  needs: HandNeeds;
+  points: number;
+  finish: [number, number] | null;
 }
 
-interface DropTarget {
-  /** -1 = new group at start, groups.length = new group at end, else existing groupIdx. */
-  groupIdx: number;
-  insertIdx: number;
-  barX: number;
-  barY: number;
-  barH: number;
-  newGroup: boolean;
-}
-
-const GROUP_LABEL: Record<GroupKind, string> = {
-  pure: 'Pure sequence',
-  sequence: 'Sequence',
-  set: 'Set',
-  invalid: 'Invalid',
-};
-
-const GROUP_BG: Record<GroupKind, string> = {
-  pure: 'rgba(16, 102, 58, 0.9)',
-  sequence: 'rgba(18, 78, 128, 0.9)',
-  set: 'rgba(128, 86, 14, 0.9)',
-  invalid: 'rgba(92, 28, 36, 0.88)',
-};
-
-const GROUP_FG: Record<GroupKind, string> = {
-  pure: '#bbf7d0',
-  sequence: '#bae6fd',
-  set: '#fde68a',
-  invalid: '#fecdd3',
-};
-
-function drawJokerStar(g: CanvasRenderingContext2D, cx: number, cy: number, r: number): void {
-  g.save();
-  g.beginPath();
-  for (let i = 0; i < 10; i++) {
-    const a = -Math.PI / 2 + (i * Math.PI) / 5;
-    const rad = i % 2 === 0 ? r : r * 0.45;
-    const x = cx + Math.cos(a) * rad;
-    const y = cy + Math.sin(a) * rad;
-    if (i === 0) g.moveTo(x, y);
-    else g.lineTo(x, y);
-  }
-  g.closePath();
-  g.fillStyle = '#f5b82e';
-  g.fill();
-  g.lineWidth = Math.max(0.8, r * 0.22);
-  g.strokeStyle = '#161616';
-  g.stroke();
-  g.restore();
-}
-
-function drawCardWithBadge(
-  g: CanvasRenderingContext2D,
-  card: Card | null,
-  cx: number,
-  cy: number,
-  w: number,
-  wildRank: string,
-  opts: Parameters<typeof drawCard>[5] = {},
-): void {
-  drawCard(g, card, cx, cy, w, opts);
-  if (card && isWildJoker(card, wildRank)) {
-    const h = w * CARD_RATIO;
-    const r = Math.max(4, w * 0.12);
-    g.save();
-    g.translate(cx, cy);
-    if (opts.angle) g.rotate(opts.angle);
-    if (opts.alpha !== undefined) g.globalAlpha = opts.alpha;
-    drawJokerStar(g, w / 2 - r * 1.15, -h / 2 + r * 1.15, r);
-    g.restore();
-  }
-}
+const REDUCED = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+const FLY_MS = REDUCED ? 0 : 340;
+const PUNCH_MS = 520;
+/** After the last move of a deal the table stays up this long before the result covers it. */
+const ENDING_MS = 1000;
+const COACH_KEY = 'cg.indian-rummy.coach';
+const COACH: readonly [string, string][] = [
+  ['Draw, then throw', 'Tap the deck or the open card to take one. Then drag a card onto the open pile, or tap it and choose Discard.'],
+  ['Drag cards into groups', 'You need a pure run (one suit, in order, no joker), a second run, and every other card in a run or a set. The label under a group says what it still needs.'],
+  ['Finish or get out', 'All 13 cards grouped? Tap Declare. A hopeless hand? Drop before you draw: it costs less than being caught.'],
+];
 
 export function createUI(ctx: UICtx<IRAction, IRSettings>): GameUI<IRView> {
   let view: IRView | null = null;
   let viewer: Seat | null = null;
   let canAct = false;
-  let lastMoves = -1;
-  let lastDeal = -1;
-  let lastTurnSeq = -1;
-  let turnStartPerf = performance.now();
+  let turnStart = performance.now();
   let uidSeq = 1;
-
-  const groupsBySeat = new Map<Seat, CardItem[][]>();
-  const selectedUids = new Set<number>();
-  const motion = new Motion(260);
-
-  let handHits: CardHit[] = [];
-  let groupBoxes: GroupBox[] = [];
-  let deckRect = { x: 0, y: 0, w: 0, h: 0 };
-  let openRect = { x: 0, y: 0, w: 0, h: 0 };
-  let deckPos: Placed = { x: 0, y: 0, angle: 0, w: 60 };
-  let openPos: Placed = { x: 0, y: 0, angle: 0, w: 60 };
-  let drag: DragState | null = null;
-  let dropTarget: DropTarget | null = null;
+  let selected = new Set<number>();
+  /** Arrangement per local seat (pass & play keeps one for each person). */
+  const arranged = new Map<Seat, Item[][]>();
+  /** Where a card that just joined the hand comes from. */
+  const origins = new Map<number, { p: Placed; delay: number }>();
+  const motion = new Motion(REDUCED ? 0 : 240);
+  let flights: Flight[] = [];
+  /** Card shown on the open pile while the next one is still in the air. */
+  let underOpen: Card | null = null;
+  let throwFrom: Placed | null = null;
+  /** Latest thing each other player did, shown under their name. */
+  const deeds = new Map<Seat, string>();
+  let freshUid = -1;
+  let drag: Drag | null = null;
+  let hits: Hit[] = [];
+  let reading: Reading | null = null;
+  let validSigs = new Set<string>();
+  let punches: { sig: string; start: number }[] = [];
+  let note = '';
+  let noteTimer = 0;
+  let endingTimer = 0;
+  let ending = false;
+  let sortBySuit = false;
   let confirmOpen = false;
-  let timerInterval: ReturnType<typeof setInterval> | null = null;
+  let clock: ReturnType<typeof setInterval> | null = null;
+  let lay: TableLayout = tableLayout(360, 500, Math.max(1, ctx.players.length - 1));
 
-  const activeSeat = (): Seat => viewer ?? ctx.localSeats[0] ?? 0;
+  const others = Math.max(1, ctx.players.length - 1);
+  const me = (): Seat => viewer ?? ctx.localSeats[0] ?? 0;
+  const wild = (c: Card): boolean => !!view && isWildJoker(c, view.wildRank);
+  const groups = (): Item[][] => arranged.get(me()) ?? [];
+  const cardsOf = (gs: readonly (readonly Item[])[]): Card[][] => gs.map((g) => g.map((i) => i.card));
+  const inHand = (): boolean => !!view && Array.isArray(view.hands[me()]) && !view.dropped[me()] && !view.eliminated[me()];
+  const locked = (): Card | null => (view && view.turn === me() ? takenOpen(view) : null);
+  const dragged = (): Item | undefined => (drag ? groups()[drag.from.group]?.[drag.from.index] : undefined);
+  const chosen = (): Item[] => groups().flat().filter((i) => selected.has(i.uid));
 
-  const getGroups = (seat: Seat): CardItem[][] => {
-    let gs = groupsBySeat.get(seat);
-    if (!gs) {
-      gs = [];
-      groupsBySeat.set(seat, gs);
-    }
-    return gs;
+  // ---------------------------------------------------------------- drawing
+
+  const drawPiles = (g: CanvasRenderingContext2D, v: IRView, now: number) => {
+    const { pileW: cw, wild: wp, deck, open } = lay;
+    const labelY = deck.y + (cw * CARD_RATIO) / 2 + 3;
+    const maxW = open.x - deck.x - 4;
+    const mayDraw = canAct && !v.drawn && !ending;
+
+    drawFace(g, v.wildCard, true, wp.x, wp.y, cw, { angle: -0.05 });
+    drawLabel(g, fitting(g, [`${wildName(v.wildRank)} are jokers`, `Joker: ${wildName(v.wildRank)}`, `${wildName(v.wildRank)} wild`], maxW - 8, 13), wp.x, labelY, { bg: C.ticket, fg: C.ink, maxW });
+
+    if (mayDraw) drawPileRing(g, deck.x, deck.y, cw, false);
+    if (v.deck > 0) drawPile(g, v.deck, deck.x, deck.y, cw, { showCount: false });
+    else drawSlot(g, deck.x, deck.y, cw, 'Reshuffle');
+    drawLabel(g, v.deck > 0 ? `Deck ${v.deck}` : 'Reshuffle', deck.x, labelY, { maxW });
+
+    const flying = flights.some((f) => f.toOpen && now < f.start + FLY_MS);
+    const top = flying ? underOpen : v.open;
+    const target = drag?.active && canThrow() && dragged()?.card !== locked();
+    if ((mayDraw && !v.openLocked && v.open) || target) drawPileRing(g, open.x, open.y, cw, !!target && drag!.overPile);
+    if (top) drawFace(g, top, wild(top), open.x, open.y, cw, { dim: v.openLocked && !flying });
+    else drawSlot(g, open.x, open.y, cw);
+    if (v.openLocked && !flying) drawLock(g, open.x + cw * 0.3, open.y - cw * 0.45, cw * 0.17);
+    drawLabel(g, target ? 'Throw here' : v.openLocked && !flying ? fitting(g, ['Joker: stays here', 'Joker stays'], maxW - 8, 13) : 'Open pile', open.x, labelY, target ? { bg: C.ticket, fg: C.ink, maxW } : { maxW });
   };
 
-  const setGroups = (seat: Seat, gs: CardItem[][]) => {
-    groupsBySeat.set(seat, gs.filter((g) => g.length > 0));
-  };
-
-  const reconcileHand = (seat: Seat, hand: readonly Card[], resetAll: boolean) => {
-    if (resetAll || !groupsBySeat.has(seat)) {
-      const sorted = sortHand(hand);
-      setGroups(
-        seat,
-        sorted.length > 0 ? [sorted.map((card) => ({ uid: uidSeq++, card }))] : [],
-      );
-      return;
-    }
-
-    const counts = new Map<Card, number>();
-    for (const c of hand) counts.set(c, (counts.get(c) ?? 0) + 1);
-
-    const cur = getGroups(seat);
-    const next: CardItem[][] = [];
-    for (const grp of cur) {
-      const kept: CardItem[] = [];
-      for (const it of grp) {
-        const rem = counts.get(it.card) ?? 0;
-        if (rem > 0) {
-          counts.set(it.card, rem - 1);
-          kept.push(it);
-        }
-      }
-      if (kept.length > 0) next.push(kept);
-    }
-
-    // Remaining new cards: append to the last group.
-    const extras: CardItem[] = [];
-    for (const c of hand) {
-      const rem = counts.get(c) ?? 0;
-      if (rem > 0) {
-        counts.set(c, rem - 1);
-        extras.push({ uid: uidSeq++, card: c });
-      }
-    }
-    if (extras.length > 0) {
-      if (next.length === 0) next.push(extras);
-      else next[next.length - 1]!.push(...extras);
-    }
-    setGroups(seat, next);
-  };
-
-  const computeDropTarget = (px: number, py: number): DropTarget | null => {
-    if (groupBoxes.length === 0) return null;
-    // Find row closest in y.
-    let bestRowCy = groupBoxes[0]!.cy;
-    let bestDy = Math.abs(py - bestRowCy);
-    for (const gb of groupBoxes) {
-      const d = Math.abs(py - gb.cy);
-      if (d < bestDy) {
-        bestDy = d;
-        bestRowCy = gb.cy;
-      }
-    }
-    const rowBoxes = groupBoxes.filter((gb) => Math.abs(gb.cy - bestRowCy) < 2);
-    const first = rowBoxes[0]!;
-    const last = rowBoxes[rowBoxes.length - 1]!;
-    const barH = first.cw * CARD_RATIO;
-
-    if (px < first.x0 - first.cw * 0.28) {
-      return { groupIdx: first.groupIdx === 0 ? -1 : first.groupIdx, insertIdx: 0, barX: first.x0 - 8, barY: first.cy, barH, newGroup: first.groupIdx === 0 };
-    }
-    if (px > last.x1 + last.cw * 0.28) {
-      const atEnd = last.groupIdx === groupBoxes.length - 1;
-      return {
-        groupIdx: atEnd ? groupBoxes.length : last.groupIdx + 1,
-        insertIdx: 0,
-        barX: last.x1 + 8,
-        barY: last.cy,
-        barH,
-        newGroup: atEnd,
-      };
-    }
-
-    // Nearest group box on this row.
-    let targetBox = first;
-    let minBoxDist = Infinity;
-    for (const gb of rowBoxes) {
-      const dist = px < gb.x0 ? gb.x0 - px : px > gb.x1 ? px - gb.x1 : 0;
-      if (dist < minBoxDist) {
-        minBoxDist = dist;
-        targetBox = gb;
-      }
-    }
-
-    // Find closest insertion slot inside targetBox.
-    let bestSlot = 0;
-    let bestDist = Infinity;
-    for (let i = 0; i < targetBox.slotsX.length; i++) {
-      const d = Math.abs(px - targetBox.slotsX[i]!);
-      if (d < bestDist) {
-        bestDist = d;
-        bestSlot = i;
-      }
-    }
-    return {
-      groupIdx: targetBox.groupIdx,
-      insertIdx: bestSlot,
-      barX: targetBox.slotsX[bestSlot]!,
-      barY: targetBox.cy,
-      barH,
-      newGroup: false,
-    };
-  };
-
-  const drawOpponents = (g: CanvasRenderingContext2D, v: IRView, me: Seat, w: number, h: number, now: number) => {
-    const n = v.names.length;
-    const opps: Seat[] = [];
-    for (let off = 1; off < n; off++) opps.push((me + off) % n);
-
-    const cw = Math.round(Math.max(36, Math.min(72, Math.min(w / 7.5, h / 5.5))));
-    const small = Math.max(22, Math.round(cw * 0.44));
-    const scale = Math.max(0.78, Math.min(1, w / 440));
-    const desktopSpots = seatSpots(n, me, w, h, { rx: 0.39, ry: 0.28, cy: 0.38 });
-
-    opps.forEach((s, idx) => {
-      let sp: Pt;
-      if (w >= 560) {
-        sp = desktopSpots[s]!;
-      } else {
-        // Upper arch on portrait phones so opponents never collide with center piles.
-        const t = opps.length === 1 ? 0.5 : idx / (opps.length - 1);
-        const angle = -Math.PI * 0.88 + t * Math.PI * 0.76;
-        const rx = w * 0.36;
-        const ry = Math.min(72, h * 0.14);
-        const cy = Math.max(54 + ry, h * 0.24);
-        sp = { x: w / 2 + Math.cos(angle) * rx, y: cy + Math.sin(angle) * ry };
-      }
-
+  const drawOthers = (g: CanvasRenderingContext2D, v: IRView, now: number) => {
+    lay.opps.forEach((b, k) => {
+      const s = (me() + 1 + k) % v.names.length;
+      const active = v.phase === 'play' && v.turn === s;
+      const out = v.dropped[s]! || v.eliminated[s]!;
       const hand = v.hands[s]!;
       const count = typeof hand === 'number' ? hand : hand.length;
-      const fanSpan = Math.min(w < 460 ? 78 : 130, w * 0.25);
-      const fanY = sp.y - small * 0.42;
-      if (count > 0 && !v.eliminated[s]) {
-        const step = count === 1 ? 0 : Math.min(small * 0.42, (fanSpan - small) / (count - 1));
-        for (let i = 0; i < count; i++) {
-          const cx = sp.x + (i - (count - 1) / 2) * step;
-          const k = `o${s}:${i}`;
-          motion.from(k, deckPos);
-          const q = motion.at(k, { x: cx, y: fanY, angle: 0, w: small }, now);
-          drawCard(g, typeof hand === 'number' ? null : hand[i]!, q.x, q.y, q.w, {
-            dim: v.dropped[s],
-            shadow: i === 0 || i === count - 1,
-          });
-        }
+      if (lay.fans && !out) {
+        const cw = 34;
+        const step = Math.min(8, (b.w - cw - 16) / Math.max(1, count - 1));
+        for (let i = 0; i < count; i++) drawCard(g, null, b.x + b.w / 2 + (i - (count - 1) / 2) * step, b.y - 6, cw, { shadow: i === 0 });
       }
-
-      const timerFrac =
-        v.turnLimitSec > 0 && v.phase === 'play' && v.turn === s
-          ? Math.max(0, 1 - (now - turnStartPerf) / (v.turnLimitSec * 1000))
-          : undefined;
-
-      const sub = v.eliminated[s]
-        ? `${v.scores[s]} pts · Out`
-        : v.dropped[s]
-          ? `${v.scores[s]} pts · Drop`
-          : `${count}c · ${v.scores[s]} pts`;
-
-      drawSeatPlate(
-        g,
-        {
-          name: v.names[s] ?? `P${s + 1}`,
-          color: seatColor(s),
-          sub,
-          active: v.phase === 'play' && v.turn === s,
-          out: v.dropped[s] || v.eliminated[s],
-          timer: timerFrac,
-          bot: ctx.players[s]?.kind === 'bot',
-        },
-        sp.x,
-        sp.y + small * 0.48,
-        scale,
-      );
+      const score = v.scores[s]!;
+      drawNameTag(g, b, {
+        name: v.names[s]!,
+        color: seatColor(s),
+        sub: v.eliminated[s] ? [`${score} pts · out of the match`, `Out · ${score}`] : v.dropped[s] ? [`${score} pts · left the deal`, `${score} · dropped`, 'Dropped'] : active ? [`${score} pts · playing`, `${score} pts`] : [`${score} pts`],
+        active,
+        out,
+        timer: active ? timeLeft(v, now) : undefined,
+      });
+      const deed = deeds.get(s);
+      if (deed && !out) drawLabel(g, deed, b.x + b.w / 2, b.y + b.h - 2, { size: lay.fans ? 14 : 12, maxW: b.w, bg: v.last?.seat === s ? 'rgba(48,22,10,.95)' : 'rgba(48,22,10,.6)' });
     });
   };
 
-  /** Centre piles geometry. On tall portrait canvases the piles sit higher so the hand gets two roomy rows. */
-  const isPortrait = (w: number, h: number) => h > w * 1.2;
-  const pilesGeom = (w: number, h: number) => {
-    const cw = Math.round(Math.max(42, Math.min(76, Math.min(w / 6.8, h / 5.4))));
-    const ch = cw * CARD_RATIO;
-    const cy = Math.round(h * (isPortrait(w, h) ? 0.375 : w < 560 ? 0.43 : 0.42));
-    const pillSize = Math.max(11, Math.round(cw * 0.19));
-    const infoY = cy + ch / 2 + pillSize * 1.6 + 18;
-    const hintSize = Math.max(12, Math.round(cw * 0.21));
-    return { cw, ch, cy, pillSize, infoY, bottom: infoY + hintSize * 0.5 + 6 };
-  };
+  const timeLeft = (v: IRView, now: number): number | undefined =>
+    v.turnLimitSec > 0 && v.phase === 'play' ? Math.max(0, 1 - (now - turnStart) / (v.turnLimitSec * 1000)) : undefined;
 
-  const drawCenterPiles = (g: CanvasRenderingContext2D, v: IRView, w: number, h: number) => {
-    const { cw, ch, cy, pillSize, infoY } = pilesGeom(w, h);
-    const spacing = cw + Math.max(14, Math.round(cw * 0.28));
-
-    const wildX = w / 2 - spacing;
-    const deckX = w / 2;
-    const openX = w / 2 + spacing;
-
-    deckPos = { x: deckX, y: cy, angle: 0, w: cw };
-    openPos = { x: openX, y: cy, angle: 0, w: cw };
-    deckRect = { x: deckX - cw / 2 - 4, y: cy - ch / 2 - 4, w: cw + 8, h: ch + 8 };
-    openRect = { x: openX - cw / 2 - 4, y: cy - ch / 2 - 4, w: cw + 8, h: ch + 8 };
-
-    // Wild Joker (cut card).
-    drawCardWithBadge(g, v.wildCard, wildX, cy, cw, v.wildRank, { angle: -0.06 });
-    pill(g, 'Joker', wildX, cy + ch / 2 + 4, { size: pillSize, top: true, fg: GOLD, border: 'rgba(232,182,76,.55)' });
-
-    // Closed Deck.
-    const canDrawClosed = canAct && v.phase === 'play' && !v.drawn && (v.deck > 0 || v.openCount > 1);
-    if (canDrawClosed) {
-      g.save();
-      roundRect(g, deckX - cw / 2 - 4, cy - ch / 2 - 4, cw + 8, ch + 8, cw * 0.1);
-      g.strokeStyle = GOLD;
-      g.lineWidth = 2;
-      g.stroke();
-      g.restore();
-    }
-    if (v.deck > 0) {
-      drawPile(g, v.deck, deckX, cy, cw, { showCount: false });
-      pill(g, `Deck (${v.deck})`, deckX, cy + ch / 2 + 4, { size: pillSize, top: true });
-    } else {
-      drawSlot(g, deckX, cy, cw, v.openCount > 1 ? 'Reshuffle' : 'Empty');
-      pill(g, v.openCount > 1 ? 'Reshuffle' : 'Deck (0)', deckX, cy + ch / 2 + 4, { size: pillSize, top: true });
-    }
-
-    // Open Pile.
-    const canDrawOpen = canAct && v.phase === 'play' && !v.drawn && v.open !== null;
-    if (canDrawOpen) {
-      g.save();
-      roundRect(g, openX - cw / 2 - 4, cy - ch / 2 - 4, cw + 8, ch + 8, cw * 0.1);
-      g.strokeStyle = GOLD;
-      g.lineWidth = 2;
-      g.stroke();
-      g.restore();
-    }
-    if (v.open !== null) {
-      drawCardWithBadge(g, v.open, openX, cy, cw, v.wildRank);
-    } else {
-      drawSlot(g, openX, cy, cw, 'Open');
-    }
-    pill(g, `Open (${v.openCount})`, openX, cy + ch / 2 + 4, { size: pillSize, top: true });
-
-    // Prompt / info line under piles.
-    const hintText =
-      canAct && v.phase === 'play'
-        ? !v.drawn
-          ? 'Tap Deck or Open Pile to draw a card'
-          : 'Select 1 card to Discard or Declare'
-        : v.phase === 'play'
-          ? `${v.names[v.turn]}'s turn`
-          : '';
-    if (hintText) {
-      feltText(g, hintText, w / 2, infoY, {
-        size: Math.max(12, Math.round(cw * 0.21)),
-        color: canAct ? GOLD : '#d1fae5',
-        maxWidth: w - 24,
-      });
-    }
-  };
-
-  const drawMyHand = (g: CanvasRenderingContext2D, v: IRView, me: Seat, w: number, h: number, now: number) => {
-    const groups = getGroups(me);
-    handHits = [];
-    groupBoxes = [];
-
-    const totalCards = groups.reduce((s, grp) => s + grp.length, 0);
-    const labelH = 22;
-    const bottomPad = 6;
-    const availW = Math.max(200, w - 16);
-
-    // Compute card width & spacing to fit cleanly in 1 row (or 2 rows if many split groups on narrow phones).
-    // Tall portrait canvases prefer two rows with bigger cards, sized to the space below the centre piles.
-    const portrait = isPortrait(w, h);
-    const plateScale = Math.max(0.85, Math.min(1, w / 420));
-    const plateH = 40 * plateScale;
-    const wantTwo = portrait && groups.length >= 2 && totalCards >= 7;
-    const vSpace = h - pilesGeom(w, h).bottom;
-    const vCap = (rc: number) => Math.floor((vSpace - (bottomPad + labelH + (rc - 1) * 32 + 4 + plateH + 4)) / (CARD_RATIO * rc + 0.26));
-    let cw = Math.round(Math.max(40, Math.min(82, Math.min(w / 8.5, h / 5.2))));
-    if (portrait) cw = Math.max(40, Math.min(82, vCap(wantTwo ? 2 : 1)));
-    let step = Math.round(cw * 0.44);
-    let groupGap = Math.max(8, Math.round(cw * 0.24));
-
-    const measureRow = (row: CardItem[][], cardW: number, cardStep: number, gap: number) => {
-      if (row.length === 0) return 0;
-      let sum = (row.length - 1) * gap;
-      for (const grp of row) sum += cardW + Math.max(0, grp.length - 1) * cardStep;
-      return sum;
-    };
-
-    const fitRow = (row: CardItem[][]): { cw: number; step: number; gap: number } | null => {
-      for (let c = cw; c >= 34; c -= 2) {
-        const gGap = Math.max(6, Math.round(c * 0.22));
-        for (let frac = 0.45; frac >= 0.27; frac -= 0.03) {
-          const st = Math.max(12, Math.round(c * frac));
-          if (measureRow(row, c, st, gGap) <= availW) return { cw: c, step: st, gap: gGap };
-        }
-      }
-      return null;
-    };
-
-    let rows: { row: CardItem[][]; groupIndices: number[]; cw: number; step: number; gap: number }[] = [];
-    const oneFit = totalCards > 0 ? fitRow(groups) : { cw, step, gap: groupGap };
-    if (!wantTwo && (oneFit || groups.length <= 1)) {
-      const f = oneFit ?? { cw: 34, step: 11, gap: 6 };
-      rows = [{ row: groups, groupIndices: groups.map((_, i) => i), ...f }];
-    } else {
-      // Split into 2 rows: balanced by card count; in portrait pick the split that allows the biggest cards.
-      let bestSplit = Math.ceil(groups.length / 2);
-      let bestDiff = Infinity;
-      let bestFit = -1;
-      let running = 0;
-      for (let i = 0; i < groups.length - 1; i++) {
-        running += groups[i]!.length;
-        const diff = Math.abs(running - totalCards / 2);
-        const fit = wantTwo ? Math.min(fitRow(groups.slice(0, i + 1))?.cw ?? 0, fitRow(groups.slice(i + 1))?.cw ?? 0) : 0;
-        if (fit > bestFit || (fit === bestFit && diff < bestDiff)) {
-          bestFit = fit;
-          bestDiff = diff;
-          bestSplit = i + 1;
-        }
-      }
-      const r1 = groups.slice(0, bestSplit);
-      const r2 = groups.slice(bestSplit);
-      const f1 = fitRow(r1) ?? { cw: 34, step: 11, gap: 6 };
-      const f2 = fitRow(r2) ?? { cw: 34, step: 11, gap: 6 };
-      const sharedCw = Math.min(f1.cw, f2.cw);
-      rows = [
-        { row: r1, groupIndices: r1.map((_, i) => i), cw: sharedCw, step: Math.min(f1.step, Math.round(sharedCw * 0.44)), gap: f1.gap },
-        { row: r2, groupIndices: r2.map((_, i) => bestSplit + i), cw: sharedCw, step: Math.min(f2.step, Math.round(sharedCw * 0.44)), gap: f2.gap },
+  const drawMe = (g: CanvasRenderingContext2D, v: IRView, now: number) => {
+    const b = lay.me;
+    const s = me();
+    const active = v.phase === 'play' && v.turn === s && !ending;
+    ticketShape(g, b, active ? C.ticket : v.dropped[s] || v.eliminated[s] ? '#cdbf9f' : C.paper);
+    g.fillStyle = seatColor(s);
+    g.fillRect(b.x + 5, b.y, 5, b.h);
+    const y1 = b.y + b.h * 0.32;
+    const y2 = b.y + b.h * 0.72;
+    const left = Math.min(130, b.w * 0.3);
+    suitText(g, clip(g, v.names[s]!, left - 18, 16), b.x + 15, y1, { size: 16, color: C.ink });
+    suitText(g, `${v.scores[s]} pts`, b.x + 15, y2, { size: 14, weight: 500, color: C.ink });
+    const x = b.x + left + 2;
+    const w = b.x + b.w - x - 6;
+    if (v.eliminated[s] || v.dropped[s]) {
+      const text = v.eliminated[s] ? ['You are out of the match. You can keep watching.', 'You are out. Keep watching.', 'You are out'] : ['You left this deal. The next one starts soon.', 'You left this deal'];
+      suitText(g, fitting(g, text, w, 15, 500), x, b.y + b.h / 2, { size: 15, weight: 500, color: C.ink });
+    } else if (reading) {
+      const { needs, points } = reading;
+      const parts: [boolean, string[]][] = [
+        [needs.pure, ['Pure run', 'Pure']],
+        [needs.second, ['2nd run', '2nd']],
+        [needs.grouped >= 13, [`${needs.grouped} of 13`, `${needs.grouped}/13`]],
       ];
+      const size = w < 190 ? 13.5 : 15;
+      const col = Math.min(120, w / 3);
+      parts.forEach(([done, label], i) => {
+        drawPunch(g, x + i * col + 6, y1, done);
+        suitText(g, fitting(g, label, col - 19, size, 600), x + i * col + 16, y1 + 0.5, { size, weight: 600, color: C.ink });
+      });
+      const caught = [`If somebody declares now you take ${points}`, `Caught now: ${points} points`, `Caught: ${points}`];
+      suitText(g, fitting(g, caught, w, 13.5, 500), x, y2, { size: 13.5, weight: 500, color: C.ink });
     }
-
-    const flatItems = groups.flat();
-    const flatKeys = keysFor(
-      flatItems.map((it) => it.card),
-      `me${me}:`,
-    );
-    const keyByUid = new Map<number, string>();
-    flatItems.forEach((it, idx) => keyByUid.set(it.uid, flatKeys[idx]!));
-
-    const bottomCw = rows[rows.length - 1]?.cw ?? cw;
-    const ch = bottomCw * CARD_RATIO;
-    const rowSpacing = ch + labelH + 10;
-    const baseCy = h - labelH - bottomPad - ch / 2;
-
-    // My seat plate above my hand.
-    const topHandCy = baseCy - (rows.length - 1) * rowSpacing;
-    const plateY = wantTwo ? topHandCy - ch / 2 - Math.round(bottomCw * 0.26) - 4 - plateH / 2 : topHandCy - ch / 2 - 28;
-    const timerFrac =
-      v.turnLimitSec > 0 && v.phase === 'play' && v.turn === me
-        ? Math.max(0, 1 - (now - turnStartPerf) / (v.turnLimitSec * 1000))
-        : undefined;
-    const mySub = v.eliminated[me]
-      ? `${v.scores[me]} pts · Out`
-      : v.dropped[me]
-        ? `${v.scores[me]} pts · Dropped`
-        : `${v.scores[me]} pts`;
-    drawSeatPlate(
-      g,
-      {
-        name: v.names[me] ?? 'You',
-        color: seatColor(me),
-        sub: mySub,
-        active: v.phase === 'play' && v.turn === me,
-        out: v.dropped[me] || v.eliminated[me],
-        timer: timerFrac,
-        bot: ctx.players[me]?.kind === 'bot',
-      },
-      w / 2,
-      plateY,
-      plateScale,
-    );
-
-    const origin = v.last?.seat === me && v.last.kind === 'drawOpen' ? openPos : deckPos;
-    const draggingUid = drag?.active ? drag.item.uid : -1;
-
-    rows.forEach((rInfo, rIdx) => {
-      const cy = baseCy - (rows.length - 1 - rIdx) * rowSpacing;
-      const totalW = measureRow(rInfo.row, rInfo.cw, rInfo.step, rInfo.gap);
-      let cursorX = (w - totalW) / 2;
-
-      rInfo.row.forEach((grp, localIdx) => {
-        const gIdx = rInfo.groupIndices[localIdx]!;
-        const grpW = rInfo.cw + Math.max(0, grp.length - 1) * rInfo.step;
-        const x0 = cursorX;
-        const x1 = cursorX + grpW;
-        const slotsX: number[] = [];
-
-        grp.forEach((it, itemIdx) => {
-          const cx = cursorX + rInfo.cw / 2 + itemIdx * rInfo.step;
-          slotsX.push(itemIdx === 0 ? cx - rInfo.cw * 0.25 : cx - rInfo.step * 0.45);
-          if (itemIdx === grp.length - 1) slotsX.push(cx + rInfo.cw * 0.3);
-
-          const isSel = selectedUids.has(it.uid);
-          const lift = isSel ? Math.round(rInfo.cw * 0.26) : 0;
-          const k = keyByUid.get(it.uid)!;
-          motion.from(k, origin, lastMoves < 0 ? itemIdx * 25 : 0);
-          const q = motion.at(k, { x: cx, y: cy - lift, angle: 0, w: rInfo.cw }, now);
-
-          if (it.uid !== draggingUid) {
-            drawCardWithBadge(g, it.card, q.x, q.y, q.w, v.wildRank, {
-              highlight: isSel ? GOLD : null,
-              dim: v.dropped[me] || v.eliminated[me],
-            });
-          } else {
-            drawSlot(g, q.x, q.y, q.w);
-          }
-
-          handHits.push({ ...q, item: it, groupIdx: gIdx, itemIdx });
-        });
-
-        groupBoxes.push({ groupIdx: gIdx, x0, x1, cy, cw: rInfo.cw, step: rInfo.step, len: grp.length, slotsX });
-
-        // Group classification pill underneath.
-        const kind = classifyGroup(
-          grp.map((it) => it.card),
-          v.wildRank,
-        );
-        const label = w < 440 && kind === 'pure' ? 'Pure seq' : GROUP_LABEL[kind];
-        const labelY = cy + (rInfo.cw * CARD_RATIO) / 2 + 4;
-        pill(g, label, (x0 + x1) / 2, labelY, {
-          size: 11,
-          top: true,
-          bg: GROUP_BG[kind],
-          fg: GROUP_FG[kind],
-          bold: true,
-        });
-
-        cursorX += grpW + rInfo.gap;
-      });
-    });
-
-    // Drop insertion marker & floating dragged card.
-    if (drag?.active) {
-      if (dropTarget) {
-        g.save();
-        g.fillStyle = GOLD;
-        roundRect(g, dropTarget.barX - 2, dropTarget.barY - dropTarget.barH / 2 - 4, 4, dropTarget.barH + 8, 2);
-        g.fill();
-        if (dropTarget.newGroup) {
-          pill(g, 'New group', dropTarget.barX, dropTarget.barY - dropTarget.barH / 2 - 18, { size: 11, bg: 'rgba(5,20,13,.9)', fg: GOLD });
-        }
-        g.restore();
-      }
-      drawCardWithBadge(g, drag.item.card, drag.curX, drag.curY - 10, bottomCw * 1.08, v.wildRank, {
-        highlight: GOLD,
-      });
+    const t = active ? timeLeft(v, now) : undefined;
+    if (t !== undefined) {
+      g.fillStyle = 'rgba(58,33,16,.25)';
+      g.fillRect(b.x + 10, b.y + b.h - 4, b.w - 10, 4);
+      g.fillStyle = t < 0.25 ? '#c0271c' : C.green;
+      g.fillRect(b.x + 10, b.y + b.h - 4, (b.w - 10) * t, 4);
     }
   };
 
-  const drawDealOver = (g: CanvasRenderingContext2D, v: IRView, w: number, h: number) => {
-    const n = v.names.length;
-    const infos = v.dealGroups ?? [];
-    const headerY = 26;
-    const modeLabel = modeConfig(v.mode).label;
-    feltText(
-      g,
-      v.phase === 'over' ? `Match Over · ${modeLabel}` : `Deal ${v.deal} Complete · ${modeLabel}`,
-      w / 2,
-      headerY,
-      { size: Math.max(14, Math.min(18, w * 0.04)), color: GOLD, maxWidth: w - 24 },
-    );
-
-    const topY = 50;
-    const availH = Math.max(120, h - topY - 12);
-    const rowH = Math.min(96, availH / n);
-    const padX = Math.max(10, Math.min(24, w * 0.03));
-    const cardW = Math.max(24, Math.min(44, Math.floor((rowH - 26) / CARD_RATIO)));
-
-    for (let s = 0; s < n; s++) {
-      const y = topY + s * rowH;
-      const info: DealSeatInfo | null = infos[s] ?? null;
-      const isWinner = v.winnerSeats?.includes(s) ?? false;
-
-      g.save();
-      roundRect(g, padX, y + 2, w - padX * 2, rowH - 6, 10);
-      g.fillStyle = isWinner ? 'rgba(16, 86, 50, 0.72)' : 'rgba(5, 22, 14, 0.68)';
-      g.fill();
-      g.lineWidth = isWinner ? 2 : 1;
-      g.strokeStyle = isWinner ? GOLD : 'rgba(201, 164, 76, 0.3)';
-      g.stroke();
-      g.restore();
-
-      const statusText = !info
-        ? `${v.scores[s]} pts`
-        : info.status === 'declared'
-          ? `Declared · +0 (Total ${v.scores[s]})`
-          : info.status === 'wonByDefault'
-            ? `Won deal · +0 (Total ${v.scores[s]})`
-            : info.status === 'dropped'
-              ? `Dropped · +${info.points} (Total ${v.scores[s]})`
-              : info.status === 'invalid'
-                ? `Invalid show · +${info.points} (Total ${v.scores[s]})`
-                : info.status === 'eliminated'
-                  ? `Eliminated (${v.scores[s]} pts)`
-                  : `+${info.points} pts (Total ${v.scores[s]})`;
-
-      const titleY = y + 14;
-      g.save();
-      g.font = `700 ${Math.max(11, Math.min(13, w * 0.032))}px ${UI_FONT}`;
-      g.fillStyle = seatColor(s);
-      g.textAlign = 'left';
-      g.textBaseline = 'middle';
-      g.fillText(v.names[s] ?? `P${s + 1}`, padX + 10, titleY, w * 0.35);
-
-      g.font = `600 ${Math.max(11, Math.min(12.5, w * 0.03))}px ${UI_FONT}`;
-      g.fillStyle = isWinner ? '#bbf7d0' : '#f3ead3';
-      g.textAlign = 'right';
-      g.fillText(statusText, w - padX - 10, titleY, w * 0.56);
-      g.restore();
-
-      if (!info || info.status === 'eliminated') continue;
-      const groups = info.groups.slice();
-      if (info.deadwood.length > 0) groups.push(info.deadwood);
-      const totalC = groups.reduce((acc, gr) => acc + gr.length, 0);
-      if (totalC === 0) continue;
-
-      const innerW = w - padX * 2 - 20;
-      const gap = Math.max(5, Math.round(cardW * 0.25));
-      let step = Math.round(cardW * 0.45);
-      const widthAt = (st: number) => (groups.length - 1) * gap + groups.reduce((acc, gr) => acc + cardW + Math.max(0, gr.length - 1) * st, 0);
-      while (step > 9 && widthAt(step) > innerW) step--;
-      const mw = widthAt(step) > innerW ? Math.max(20, Math.floor((innerW - (groups.length - 1) * gap) / Math.max(1, totalC * 0.55))) : cardW;
-
-      let cx = padX + 10 + mw / 2;
-      const cy = y + 22 + (rowH - 28) / 2;
-      groups.forEach((grp, gIdx) => {
-        const isDead = info.deadwood.length > 0 && gIdx === groups.length - 1;
-        grp.forEach((c) => {
-          drawCardWithBadge(g, c, cx, cy, mw, v.wildRank, { dim: isDead, shadow: false });
-          cx += step;
-        });
-        cx += mw - step + gap;
-      });
+  const promptText = (v: IRView): [string, boolean] => {
+    if (note) return [note, true];
+    if (ending) return [eventText(v), true];
+    const n = selected.size;
+    if (!inHand()) return [`${v.names[v.turn]} is playing`, false];
+    if (canAct && !v.drawn) return [v.openLocked ? 'Your turn: draw from the deck' : 'Your turn: tap the deck or the open card', true];
+    if (n > 1) return [`${n} cards chosen: tap Group to put them together`, true];
+    if (canAct) {
+      const one = chosen()[0];
+      if (one && one.card === locked()) return [`You just took ${cardLabel(one.card)}, so throw another card`, true];
+      if (one) return [`Throw ${cardLabel(one.card)}, or finish with it`, true];
+      if (reading?.finish) return ['Your hand is complete: tap Declare', true];
+      return ['Now throw a card onto the open pile', true];
     }
+    if (v.last?.seat === me() && v.last.kind !== 'dealStart') return [eventText(v), false];
+    return [`${v.names[v.turn]} is playing`, false];
   };
 
-  const draw = (g: CanvasRenderingContext2D, w: number, h: number, now: number) => {
-    const v = view;
-    if (!v) return;
-    if (v.phase === 'dealOver' || v.phase === 'over') {
-      drawDealOver(g, v, w, h);
+  const drawPrompt = (g: CanvasRenderingContext2D, v: IRView) => {
+    const b = lay.prompt;
+    const [text, strong] = promptText(v);
+    const color = strong ? C.ticket : C.cream;
+    if (lay.kind === 'side') {
+      const lines = wrap(g, text, b.w, 16, Math.max(1, Math.floor(b.h / 18)), DISPLAY, 600);
+      lines.forEach((t, i) => suitText(g, clip(g, t, b.w, 16, 600), b.x, b.y + 10 + i * 18, { size: 16, weight: 600, color }));
       return;
     }
-
-    const me = activeSeat();
-    drawOpponents(g, v, me, w, h, now);
-    drawCenterPiles(g, v, w, h);
-    if (Array.isArray(v.hands[me])) {
-      drawMyHand(g, v, me, w, h, now);
-    }
-
-    motion.endFrame();
-    if (motion.busy(now)) table.pc.animate(motion.remaining(now));
+    let size = lay.kind === 'wide' ? 20 : 17;
+    while (size > 12 && textWidth(g, text, size, 600) > b.w) size -= 0.5;
+    suitText(g, clip(g, text, b.w, size, 600), b.x + b.w / 2, b.y + b.h / 2, { size, weight: 600, color, align: 'center' });
   };
 
-  const table = new CardTable(ctx.mount, draw);
+  const shownGroups = (): Item[][] => {
+    const gs = groups();
+    if (!drag?.active || drag.overPile || !drag.spot) return gs;
+    return moveCard(gs, drag.from, drag.spot);
+  };
 
-  const doGroupSelected = () => {
-    const v = view;
-    if (!v || v.phase !== 'play') return;
-    const me = activeSeat();
-    if (!Array.isArray(v.hands[me]) || selectedUids.size === 0) return;
-    const gs = getGroups(me);
-    const chosen: CardItem[] = [];
-    const rest: CardItem[][] = [];
-    for (const grp of gs) {
-      const kept: CardItem[] = [];
-      for (const it of grp) {
-        if (selectedUids.has(it.uid)) chosen.push(it);
-        else kept.push(it);
+  const drawHand = (g: CanvasRenderingContext2D, v: IRView, now: number) => {
+    hits = [];
+    const gs = shownGroups();
+    if (gs.length === 0) return;
+    const l = layoutHand(gs.map((x) => x.length), lay.hand, lay.kind === 'wide' ? 104 : 88);
+    const ch = l.cw * CARD_RATIO;
+    const dim = v.dropped[me()]! || v.eliminated[me()]!;
+    const lock = locked();
+    const moving = !!drag?.active;
+    let floating: Item | null = null;
+    gs.forEach((grp, gi) => {
+      const p = l.groups[gi]!;
+      const top = p.cy - ch / 2;
+      const info = moving ? describeGroup(grp.map((i) => i.card), v.wildRank) : (reading?.notes[gi] ?? describeGroup(grp.map((i) => i.card), v.wildRank));
+      if (!dim) drawTray(g, { x: p.x - 4, y: top - 4, w: p.w + 8, h: ch + 8 }, info.kind);
+      grp.forEach((it, k) => {
+        const lifted = drag?.uid === it.uid && moving;
+        const isSel = selected.has(it.uid) && !moving;
+        const target = { x: p.x + l.cw / 2 + k * p.step, y: p.cy - (isSel ? l.lift : 0), angle: 0, w: l.cw };
+        const key = `c${it.uid}`;
+        const o = origins.get(it.uid);
+        if (o) {
+          motion.from(key, o.p, o.delay);
+          origins.delete(it.uid);
+        }
+        const q = motion.at(key, target, now);
+        if (lifted) {
+          floating = it;
+          drawSlot(g, q.x, q.y, q.w);
+          return;
+        }
+        drawFace(g, it.card, wild(it.card), q.x, q.y, q.w, { dim, highlight: isSel ? C.ticket : it.uid === freshUid ? '#ffffff' : null });
+        if (it.card === lock) drawLock(g, q.x - q.w / 2 + Math.min(p.step / 2, q.w * 0.2), q.y + ch / 2 - q.w * 0.2, q.w * 0.14);
+        hits.push({ ...q, item: it });
+      });
+      if (!dim) {
+        const mid = p.x + p.w / 2;
+        const y = p.cy + ch / 2 + 5;
+        drawGroupLabel(g, mid, y, p.labelW, info.kind, info.title, info.detail, l.labelH > 30 ? 1.25 : 1);
+        const sig = signature(grp);
+        for (const pn of punches) if (pn.sig === sig) drawPunchFx(g, mid, y + 7, (now - pn.start) / PUNCH_MS);
       }
-      if (kept.length > 0) rest.push(kept);
+    });
+    if (floating && drag) {
+      // On touch the card floats above the finger, so it stays visible.
+      const it: Item = floating;
+      if (drag.above && !drag.overPile) {
+        const b = lay.me;
+        g.save();
+        roundRect(g, b.x, b.y, b.w, b.h, 6);
+        g.fillStyle = 'rgba(48,22,10,.92)';
+        g.fill();
+        g.setLineDash([6, 5]);
+        g.lineWidth = 2;
+        g.strokeStyle = C.ticket;
+        g.stroke();
+        g.restore();
+        suitText(g, 'Let go to start a new group', b.x + b.w / 2, b.y + b.h / 2, { size: 17, color: C.ticket, align: 'center' });
+      }
+      drawFace(g, it.card, wild(it.card), drag.at.x, drag.at.y - (drag.touch ? ch * 0.45 : 6), l.cw * 1.08, { highlight: C.ticket });
     }
-    if (chosen.length === 0) return;
-    rest.push(chosen);
-    setGroups(me, rest);
-    selectedUids.clear();
-    ctx.sound('click');
+  };
+
+  const drawPunchFx = (g: CanvasRenderingContext2D, x: number, y: number, t: number) => {
+    if (t < 0 || t >= 1) return;
+    g.save();
+    g.globalAlpha = 1 - t;
+    g.strokeStyle = C.ticket;
+    g.lineWidth = 3;
+    g.beginPath();
+    g.arc(x, y, 8 + t * 26, 0, Math.PI * 2);
+    g.stroke();
+    g.fillStyle = C.paper;
+    for (let i = 0; i < 7; i++) {
+      const a = (i / 7) * Math.PI * 2 + 0.4;
+      const d = 10 + t * 34;
+      g.beginPath();
+      g.arc(x + Math.cos(a) * d, y + Math.sin(a) * d + t * t * 26, 2.6, 0, Math.PI * 2);
+      g.fill();
+    }
+    g.restore();
+  };
+
+  const drawSign = (g: CanvasRenderingContext2D, v: IRView) => {
+    const b = lay.sign;
+    const text = `Deal ${v.deal}${v.totalDeals ? ` of ${v.totalDeals}` : ''} · ${modeConfig(v.mode).label}`;
+    const size = lay.kind === 'wide' ? 17 : 14;
+    const w = textWidth(g, text, size) + 14;
+    roundRect(g, b.x, b.y, w, b.h, 4);
+    g.fillStyle = C.red;
+    g.fill();
+    g.lineWidth = 1.5;
+    g.strokeStyle = C.ticket;
+    g.stroke();
+    suitText(g, text, b.x + 7, b.y + b.h / 2 + 1, { size, color: C.cream });
+  };
+
+  const drawTicket = (g: CanvasRenderingContext2D, v: IRView, b: Box) => {
+    ticketShape(g, b, C.ticket);
+    const x = b.x + 14;
+    const right = b.x + b.w - 12;
+    suitText(g, 'Points so far', x, b.y + 15, { size: 15, color: C.red });
+    const line = Math.min(20, (b.h - 30) / v.names.length);
+    const order = v.names.map((_, i) => i).sort((a, c) => v.scores[a]! - v.scores[c]!);
+    order.forEach((s, i) => {
+      const y = b.y + 30 + (i + 0.5) * line;
+      const size = Math.min(16, line * 0.88);
+      suitText(g, clip(g, v.names[s]!, b.w - 84, size, 600), x, y, { size, weight: 600, color: C.ink });
+      suitText(g, v.eliminated[s] ? `${v.scores[s]} out` : String(v.scores[s]), right, y, { size, color: C.ink, align: 'right' });
+    });
+  };
+
+  const draw = (g: CanvasRenderingContext2D, w: number, hgt: number, now: number) => {
+    const v = view;
+    if (!v || w < 40 || hgt < 40 || (v.phase !== 'play' && !ending)) return;
+    drawSign(g, v);
+    drawOthers(g, v, now);
+    drawPiles(g, v, now);
+    if (lay.ticket) drawTicket(g, v, lay.ticket);
+    drawPrompt(g, v);
+    drawMe(g, v, now);
+    if (Array.isArray(v.hands[me()])) drawHand(g, v, now);
+
+    flights = flights.filter((f) => now < f.start + FLY_MS);
+    for (const f of flights) {
+      const t = Math.max(0, Math.min(1, (now - f.start) / FLY_MS));
+      const k = 1 - Math.pow(1 - t, 3);
+      const x = f.from.x + (f.to.x - f.from.x) * k;
+      const y = f.from.y + (f.to.y - f.from.y) * k - Math.sin(Math.PI * k) * 18;
+      const cw = f.from.w + (f.to.w - f.from.w) * k;
+      if (f.card) drawFace(g, f.card, wild(f.card), x, y, cw);
+      else drawCard(g, null, x, y, cw);
+    }
+    punches = punches.filter((p) => now < p.start + PUNCH_MS);
+    motion.endFrame();
+    const left = Math.max(motion.remaining(now), ...flights.map((f) => f.start + FLY_MS - now), ...punches.map((p) => p.start + PUNCH_MS - now));
+    if (left > 0) table.pc.animate(left + 20);
+  };
+
+  // ---------------------------------------------------------------- DOM around the canvas
+
+  const helpBtn = h('button', { class: 'ir-help', text: '?', attrs: { type: 'button', 'aria-label': 'Show the tips', title: 'Tips' }, on: { click: () => showCoach(0) } });
+  const coach = h('div', { class: 'ir-coach', attrs: { role: 'dialog', 'aria-label': 'Tips', hidden: '' } });
+  let coachStep = 0;
+  let scenery: Scenery | null = null;
+  let dealEl: HTMLElement | null = null;
+
+  const table = new CardTable(ctx.mount, draw, {
+    skin: SKIN,
+    drawStatic: (g, w, hgt) => {
+      lay = tableLayout(w, hgt, others);
+      paintCompartment(g, w, hgt, lay);
+      scenery?.place(lay.win);
+      helpBtn.style.left = `${lay.help.x}px`;
+      helpBtn.style.top = `${lay.help.y}px`;
+      placeCoach();
+    },
+  });
+  const box = table.pc.box;
+  const canvas = table.pc.canvas;
+  scenery = new Scenery(box);
+  canvas.setAttribute('role', 'img');
+  box.append(helpBtn, coach);
+
+  /** Next to what the tip is about, never on top of it. */
+  const placeCoach = () => {
+    const side = lay.kind === 'side';
+    const s = coach.style;
+    s.top = s.bottom = s.marginRight = '';
+    if (coachStep === 0 && !side) s.top = `${lay.prompt.y}px`;
+    else if (coachStep === 1) s.top = '6px';
+    else s.bottom = '8px';
+    if (coachStep === 2 && side) s.marginRight = '8px';
+  };
+  const showCoach = (i: number) => {
+    coachStep = i;
+    const last = i === COACH.length - 1;
+    const done = () => {
+      coach.hidden = true;
+      writeStore(COACH_KEY, '1');
+    };
+    const btn = (text: string, fn: () => void, cls = '') => h('button', { class: `btn small ${cls}`, text, attrs: { type: 'button' }, on: { click: fn } });
+    coach.hidden = false;
+    coach.replaceChildren(
+      h('h3', { text: COACH[i]![0] }),
+      h('p', { text: COACH[i]![1] }),
+      h('div', {}, last ? h('span', { text: `${i + 1} of ${COACH.length}` }) : btn('Skip tips', done), btn(last ? 'Got it' : `Next (${i + 1} of ${COACH.length})`, () => (last ? done() : showCoach(i + 1)), 'primary')),
+    );
+    placeCoach();
+  };
+  if (readStore(COACH_KEY) !== '1') showCoach(0);
+
+  const say = (text: string, bad = false) => {
+    note = text;
+    clearTimeout(noteTimer);
+    noteTimer = window.setTimeout(() => {
+      note = '';
+      table.pc.redraw();
+    }, 2200);
+    if (bad) sounds.no();
+    table.pc.redraw();
+  };
+
+  // ---------------------------------------------------------------- the player's own arrangement
+
+  const signature = (g: readonly Item[]): string => g.map((i) => i.uid).sort((a, b) => a - b).join(',');
+
+  /** Recompute labels and points after the hand or its arrangement changed. `cheer`: punch newly finished groups. */
+  const readHand = (cheer: boolean) => {
+    const v = view;
+    const hand = v?.hands[me()];
+    if (!v || !Array.isArray(hand)) {
+      reading = null;
+      return;
+    }
+    const cs = cardsOf(groups());
+    reading = {
+      notes: cs.map((g) => describeGroup(g, v.wildRank)),
+      needs: handNeeds(cs, v.wildRank),
+      points: handPoints(hand, v.wildRank),
+      finish: v.drawn && v.turn === me() ? findFinish(cs, v.wildRank, locked()) : null,
+    };
+    const now = new Set(groups().filter((_, i) => reading!.notes[i]!.kind !== 'invalid').map(signature));
+    if (cheer) {
+      const fresh = [...now].filter((s) => !validSigs.has(s));
+      if (fresh.length) {
+        sounds.punch();
+        if (!REDUCED) punches.push(...fresh.map((sig) => ({ sig, start: performance.now() })));
+      }
+    }
+    validSigs = now;
+  };
+
+  const setGroups = (gs: Item[][], cheer: boolean) => {
+    arranged.set(me(), gs.filter((g) => g.length > 0));
+    readHand(cheer);
     updateBar();
     table.pc.redraw();
+  };
+
+  /** Keep the player's arrangement when the hand changes; a drawn card goes to the loose pile at the end. */
+  const reconcile = (seat: Seat, hand: readonly Card[], fresh: boolean, from: Placed | null) => {
+    if (fresh || !arranged.has(seat)) {
+      let i = 0;
+      const gs = groupBySuit(hand, view!.wildRank).map((g) => g.map((card) => ({ uid: uidSeq++, card })));
+      if (from && !REDUCED) for (const it of gs.flat()) origins.set(it.uid, { p: from, delay: 28 * i++ });
+      arranged.set(seat, gs);
+      return;
+    }
+    const left = hand.slice();
+    const kept = arranged
+      .get(seat)!
+      .map((g) =>
+        g.filter((it) => {
+          const i = left.indexOf(it.card);
+          if (i >= 0) left.splice(i, 1);
+          return i >= 0;
+        }),
+      )
+      .filter((g) => g.length > 0);
+    if (left.length > 0) {
+      const added = left.map((card) => ({ uid: uidSeq++, card }));
+      const last = kept[kept.length - 1];
+      if (last && kept.length > 4 && classifyGroup(last.map((i) => i.card), view!.wildRank) === 'invalid') last.push(...added);
+      else kept.push(added);
+      freshUid = added[added.length - 1]!.uid;
+      if (from) for (const it of added) origins.set(it.uid, { p: from, delay: 0 });
+    }
+    arranged.set(seat, kept);
+  };
+
+  /** Lay the hand out as `target` groups, reusing the cards that are there so they glide to their places. */
+  const regroup = (target: Card[][]) => {
+    const pool = groups().flat();
+    setGroups(target.map((g) => g.map((card) => pool.splice(pool.findIndex((i) => i.card === card), 1)[0]!)), true);
   };
 
   const doSort = () => {
     const v = view;
-    if (!v || v.phase !== 'play') return;
-    const me = activeSeat();
-    const hand = v.hands[me];
-    if (!Array.isArray(hand)) return;
-
-    const best = bestGrouping(hand, v.wildRank);
-    const res = best.groups.length > 0 && best.deadwood.length < hand.length ? best : visualGrouping(hand, v.wildRank);
-    const next: CardItem[][] = res.groups.map((grp) => grp.map((card) => ({ uid: uidSeq++, card })));
-    if (res.deadwood.length > 0) {
-      next.push(res.deadwood.map((card) => ({ uid: uidSeq++, card })));
-    }
-    setGroups(me, next);
-    selectedUids.clear();
-    ctx.sound('shuffle');
-    updateBar();
-    table.pc.redraw();
+    const hand = v?.hands[me()];
+    if (!v || !Array.isArray(hand)) return;
+    selected.clear();
+    sortBySuit = !sortBySuit;
+    sounds.tuck();
+    regroup(sortBySuit ? suggestGroups(hand, v.wildRank) : groupBySuit(hand, v.wildRank));
+    say(sortBySuit ? 'Sorted into the best groups' : 'Sorted by suit');
   };
 
-  const getSelectedItems = (): CardItem[] => {
-    const me = activeSeat();
-    const items: CardItem[] = [];
-    for (const grp of getGroups(me)) {
-      for (const it of grp) if (selectedUids.has(it.uid)) items.push(it);
-    }
-    return items;
+  const doGroup = () => {
+    const pick = chosen();
+    if (pick.length === 0) return;
+    const rest = groups().map((g) => g.filter((i) => !selected.has(i.uid)));
+    selected.clear();
+    sounds.tuck();
+    setGroups([...rest, pick], true);
   };
 
-  const doDiscard = () => {
+  // ---------------------------------------------------------------- moves
+
+  const canThrow = (): boolean => !!view && canAct && view.phase === 'play' && view.drawn;
+
+  const throwCard = (it: Item, from: Placed | null) => {
+    if (!canThrow()) return;
+    if (it.card === locked()) {
+      say(`You just took ${cardLabel(it.card)}, so throw another card`, true);
+      return;
+    }
+    throwFrom = from ?? motion.last(`c${it.uid}`, performance.now());
+    selected.clear();
+    ctx.act({ t: 'discard', card: it.card });
+  };
+
+  /** The card to finish with and the groups to show: the player's own if they work, else the best arrangement. */
+  const plan = (): { discard: Item; groups: Card[][]; valid: boolean; sorted: boolean } | null => {
     const v = view;
-    if (!v || !canAct || v.phase !== 'play' || !v.drawn) return;
-    const sel = getSelectedItems();
-    if (sel.length !== 1) return;
-    ctx.act({ t: 'discard', card: sel[0]!.card });
-    selectedUids.clear();
+    if (!v || !canThrow()) return null;
+    const gs = groups();
+    const sel = chosen();
+    const fin = sel.length === 0 ? (reading?.finish ?? null) : null;
+    const discard = sel.length === 1 ? sel[0]! : fin ? gs[fin[0]]![fin[1]]! : null;
+    if (!discard || discard.card === locked()) return null;
+    const mine = cardsOf(gs.map((g) => g.filter((i) => i !== discard)).filter((g) => g.length > 0));
+    if (validateDeclaration(mine, v.wildRank)) return { discard, groups: mine, valid: true, sorted: false };
+    const best = bestGrouping(mine.flat(), v.wildRank);
+    if (best.deadwood.length === 0 && validateDeclaration(best.groups, v.wildRank)) return { discard, groups: best.groups, valid: true, sorted: true };
+    return { discard, groups: mine, valid: false, sorted: false };
   };
 
   const doDeclare = async () => {
-    const v = view;
-    if (!v || !canAct || v.phase !== 'play' || !v.drawn || confirmOpen) return;
-    const sel = getSelectedItems();
-    if (sel.length !== 1) return;
-    const discardItem = sel[0]!;
-    const me = activeSeat();
-    const declGroups = getGroups(me)
-      .map((grp) => grp.filter((it) => it.uid !== discardItem.uid).map((it) => it.card))
-      .filter((grp) => grp.length > 0);
-    const valid = validateDeclaration(declGroups, v.wildRank);
-
+    const p = plan();
+    if (!p || !view || confirmOpen) return;
+    const n = handNeeds(p.groups, view.wildRank);
+    const why = !n.pure ? 'there is no pure run' : !n.second ? 'there is no second run' : `only ${n.grouped} of 13 cards are in runs and sets`;
     confirmOpen = true;
     const ok = await confirmDialog({
-      title: 'Declare Hand?',
-      text: valid
-        ? `Finishing discard: ${cardLabel(discardItem.card)}. Your 13 cards form a valid declaration (0 pts)!`
-        : `Finishing discard: ${cardLabel(discardItem.card)}. Warning: your current groups are NOT valid (need 2 sequences, 1 pure, all 13 cards in melds). Invalid show costs 80 pts!`,
-      ok: 'Declare',
-      cancel: 'Cancel',
-      danger: !valid,
+      title: p.valid ? 'Declare and finish?' : 'This hand is not complete',
+      text: p.valid
+        ? `You throw ${cardLabel(p.discard.card)} and show your cards. ${p.sorted ? 'Sorted the right way, they are complete' : 'They are complete'}: you take 0 points.`
+        : `If you throw ${cardLabel(p.discard.card)}, ${why}. Declaring now costs you ${INVALID_DECLARE_PENALTY} points.`,
+      ok: p.valid ? 'Declare' : `Take ${INVALID_DECLARE_PENALTY} points`,
+      cancel: 'Keep playing',
+      danger: !p.valid,
     });
     confirmOpen = false;
-
-    if (!ok) return;
-    if (!canAct || !view || view.phase !== 'play' || !view.drawn) return;
-    selectedUids.clear();
-    ctx.act({ t: 'declare', discard: discardItem.card, groups: declGroups });
+    if (!ok || !canThrow()) return;
+    throwFrom = motion.last(`c${p.discard.uid}`, performance.now());
+    selected.clear();
+    ctx.act({ t: 'declare', discard: p.discard.card, groups: p.groups });
   };
 
-  const doDrop = () => {
-    if (!canAct || !view || view.phase !== 'play') return;
-    selectedUids.clear();
+  const dropCost = (v: IRView): number => (v.hasDrawn[me()] ? modeConfig(v.mode).middleDrop : modeConfig(v.mode).firstDrop);
+
+  const doDrop = async () => {
+    const v = view;
+    if (!v || !canAct || v.drawn || confirmOpen) return;
+    confirmOpen = true;
+    const cost = dropCost(v);
+    const ok = await confirmDialog({
+      title: `Drop for ${cost} points?`,
+      text: `You leave this deal and take ${cost} points. If you stay and somebody declares, this hand would cost ${reading?.points ?? 80}.`,
+      ok: 'Drop',
+      cancel: 'Keep playing',
+      danger: true,
+    });
+    confirmOpen = false;
+    if (!ok || !canAct || !view || view.drawn || view.turnSeq !== v.turnSeq) return;
+    selected.clear();
     ctx.act({ t: 'drop' });
   };
 
   const updateBar = () => {
     const v = view;
-    if (!v || v.phase === 'over') {
-      table.bar.set([]);
-      return;
-    }
-    if (v.phase === 'dealOver') {
-      table.bar.set(
-        canAct
-          ? [{ label: 'Next Deal', primary: true, onClick: () => ctx.act({ t: 'next' }) }]
-          : [{ label: 'Next deal soon…', disabled: true, onClick: () => undefined }],
-      );
-      return;
-    }
-
-    const me = activeSeat();
-    const hasHand = Array.isArray(v.hands[me]);
-    if (!hasHand) {
-      table.bar.set([]);
-      return;
-    }
-
-    const selCount = getSelectedItems().length;
-    const cfg = modeConfig(v.mode);
-    const dropCost = !v.hasDrawn[me] && !v.drawn ? cfg.firstDrop : cfg.middleDrop;
-
+    const mine = v?.phase === 'play' && Array.isArray(v.hands[me()]);
+    canvas.setAttribute('aria-label', v && mine ? `${promptText(v)[0]}. Your groups: ${cardsOf(groups()).map((g) => g.map(cardLabel).join(' ')).join('; ')}` : 'Card table');
+    if (!v || v.phase === 'over' || (v.phase !== 'play' && ending)) return table.bar.set([]);
+    if (v.phase === 'dealOver') return table.bar.set([{ label: `Start deal ${v.deal + 1}`, primary: true, disabled: !canAct, onClick: () => ctx.act({ t: 'next' }) }]);
+    const play = inHand();
+    const sel = chosen();
+    const p = play ? plan() : null;
+    const one = sel.length === 1 && canThrow() && sel[0]!.card !== locked();
     const buttons: BarButton[] = [
-      { label: 'Group', disabled: selCount === 0, onClick: doGroupSelected },
-      { label: 'Sort', onClick: doSort },
-      {
-        label: 'Discard',
-        primary: canAct && v.drawn && selCount === 1,
-        disabled: !(canAct && v.drawn && selCount === 1),
-        onClick: doDiscard,
-      },
-      {
-        label: 'Declare',
-        primary: canAct && v.drawn && selCount === 1,
-        disabled: !(canAct && v.drawn && selCount === 1),
-        onClick: () => void doDeclare(),
-      },
-      {
-        label: `Drop (${dropCost})`,
-        danger: true,
-        disabled: !canAct || v.dropped[me] || v.eliminated[me],
-        onClick: doDrop,
-      },
+      { label: 'Sort', disabled: !play, onClick: doSort },
+      { label: 'Group', disabled: !play || sel.length < 1, primary: sel.length > 1, onClick: doGroup },
+      { label: 'Discard', primary: one && !(p?.valid ?? false), disabled: !one, onClick: () => throwCard(chosen()[0]!, null) },
+      { label: 'Declare', primary: !!p?.valid, disabled: !p, onClick: () => void doDeclare() },
+      { label: `Drop +${dropCost(v)}`, danger: true, disabled: !play || !canAct || v.drawn, onClick: () => void doDrop() },
     ];
     table.bar.set(buttons);
   };
 
-  const moveDraggedCard = (d: DragState, target: DropTarget) => {
-    const me = activeSeat();
-    const gs = getGroups(me).map((grp) => grp.slice());
-    const fromGrp = gs[d.fromGroup];
-    if (!fromGrp || d.fromIdx < 0 || d.fromIdx >= fromGrp.length) return;
-    const [moved] = fromGrp.splice(d.fromIdx, 1);
-    if (!moved) return;
-
-    if (target.newGroup) {
-      if (target.groupIdx < 0) gs.unshift([moved]);
-      else gs.push([moved]);
-    } else {
-      const destGrp = gs[target.groupIdx];
-      if (!destGrp) {
-        gs.push([moved]);
-      } else {
-        let idx = target.insertIdx;
-        if (target.groupIdx === d.fromGroup && idx > d.fromIdx) idx--;
-        idx = Math.max(0, Math.min(destGrp.length, idx));
-        destGrp.splice(idx, 0, moved);
-      }
-    }
-    setGroups(me, gs);
-  };
+  // ---------------------------------------------------------------- pointer
 
   const onDown = (e: PointerEvent) => {
     const v = view;
-    if (!v || v.phase !== 'play') return;
+    if (!v || v.phase !== 'play' || drag) return;
     const p = table.pc.point(e);
-    const me = activeSeat();
-
-    // Check hand cards first (for both selection & dragging, even while waiting).
-    if (Array.isArray(v.hands[me])) {
-      const idx = hitCard(handHits, p);
-      if (idx >= 0) {
-        const hit = handHits[idx]!;
+    if (inHand()) {
+      const i = hitCard(hits, p, 2);
+      if (i >= 0) {
+        const uid = hits[i]!.item.uid;
+        const gs = groups();
+        const group = gs.findIndex((g) => g.some((x) => x.uid === uid));
+        const sizes = gs.map((g) => g.length);
         drag = {
           pointerId: e.pointerId,
-          startX: p.x,
-          startY: p.y,
-          curX: p.x,
-          curY: p.y,
-          item: hit.item,
-          fromGroup: hit.groupIdx,
-          fromIdx: hit.itemIdx,
+          start: p,
+          at: p,
+          uid,
           active: false,
+          touch: e.pointerType !== 'mouse',
+          layout: layoutHand(sizes, lay.hand, lay.kind === 'wide' ? 104 : 88),
+          sizes,
+          from: { group, index: gs[group]!.findIndex((x) => x.uid === uid) },
+          spot: null,
+          overPile: false,
+          above: false,
         };
         try {
-          table.pc.canvas.setPointerCapture(e.pointerId);
+          canvas.setPointerCapture(e.pointerId);
         } catch {
-          // Ignore in synthetic environments without pointer capture.
+          /* synthetic events have no capture */
         }
         return;
       }
     }
-
-    if (!canAct || v.drawn) return;
-    if (inRect(p, deckRect.x, deckRect.y, deckRect.w, deckRect.h) && (v.deck > 0 || v.openCount > 1)) {
-      ctx.act({ t: 'drawDeck' });
-      return;
+    const { deck, open, pileW } = lay;
+    const ph = pileW * CARD_RATIO;
+    const on = (c: Pt) => inRect(p, c.x - pileW / 2 - 8, c.y - ph / 2 - 8, pileW + 16, ph + PILE_LABEL + 14);
+    const onDeck = on(deck);
+    const onOpen = on(open);
+    if (!onDeck && !onOpen) return;
+    if (!inHand()) return;
+    if (!canAct) return say(`Wait: ${v.names[v.turn]} is playing`, true);
+    if (v.drawn) {
+      const sel = chosen();
+      if (onOpen && sel.length === 1) return throwCard(sel[0]!, null);
+      return say('You have drawn already. Throw a card', true);
     }
-    if (inRect(p, openRect.x, openRect.y, openRect.w, openRect.h) && v.open !== null) {
-      ctx.act({ t: 'drawOpen' });
-    }
+    if (onOpen && v.openLocked) return say('A thrown joker stays there: use the deck', true);
+    if (onOpen && !v.open) return;
+    ctx.act({ t: onDeck ? 'drawDeck' : 'drawOpen' });
   };
 
   const onMove = (e: PointerEvent) => {
     if (!drag || e.pointerId !== drag.pointerId) return;
     const p = table.pc.point(e);
-    drag.curX = p.x;
-    drag.curY = p.y;
-    if (!drag.active && Math.hypot(p.x - drag.startX, p.y - drag.startY) > 8) {
-      drag.active = true;
-    }
-    if (drag.active) {
-      dropTarget = computeDropTarget(p.x, p.y);
-      table.pc.redraw();
-    }
+    drag.at = p;
+    if (!drag.active && Math.hypot(p.x - drag.start.x, p.y - drag.start.y) > (drag.touch ? 10 : 6)) drag.active = true;
+    if (!drag.active) return;
+    const { open, pileW } = lay;
+    const ph = pileW * CARD_RATIO;
+    drag.overPile = canThrow() && inRect(p, open.x - pileW / 2 - 14, open.y - ph / 2 - 14, pileW + 28, ph + PILE_LABEL + 28);
+    const top = drag.layout.groups[0]!.cy - (drag.layout.cw * CARD_RATIO) / 2;
+    drag.above = p.y < top - 12;
+    drag.spot = drag.above ? { group: drag.sizes.length, index: 0, fresh: true } : dropSpot(drag.layout, drag.sizes, p, drag.from);
+    table.pc.redraw();
   };
 
   const onUp = (e: PointerEvent) => {
-    if (!drag || e.pointerId !== drag.pointerId) return;
     const d = drag;
-    const target = dropTarget;
+    if (!d || e.pointerId !== d.pointerId) return;
     drag = null;
-    dropTarget = null;
-    try {
-      if (table.pc.canvas.hasPointerCapture(e.pointerId)) {
-        table.pc.canvas.releasePointerCapture(e.pointerId);
-      }
-    } catch {
-      // Ignore.
-    }
-
-    if (d.active && target) {
-      moveDraggedCard(d, target);
-      ctx.sound('click');
+    if (e.type === 'pointercancel') return table.pc.redraw();
+    const it = groups()[d.from.group]?.[d.from.index];
+    if (!it || it.uid !== d.uid) return table.pc.redraw(); // the hand changed underneath (time ran out)
+    if (!d.active) {
+      if (selected.has(d.uid)) selected.delete(d.uid);
+      else selected.add(d.uid);
+      sounds.tuck();
       updateBar();
-      table.pc.redraw();
-    } else if (!d.active) {
-      if (selectedUids.has(d.item.uid)) selectedUids.delete(d.item.uid);
-      else selectedUids.add(d.item.uid);
-      ctx.sound('click');
-      updateBar();
-      table.pc.redraw();
+      return table.pc.redraw();
     }
+    const at: Placed = { x: d.at.x, y: d.at.y - (d.touch ? d.layout.cw * 0.6 : 6), angle: 0, w: d.layout.cw * 1.08 };
+    if (d.overPile) {
+      throwCard(it, at);
+      return table.pc.redraw();
+    }
+    if (!d.spot) return table.pc.redraw();
+    sounds.tuck();
+    // A selection made before the drag stays; the moved card is where the finger left it.
+    setGroups(moveCard(groups(), d.from, d.spot), true);
   };
 
-  table.pc.canvas.addEventListener('pointerdown', onDown);
-  table.pc.canvas.addEventListener('pointermove', onMove);
-  table.pc.canvas.addEventListener('pointerup', onUp);
-  table.pc.canvas.addEventListener('pointercancel', onUp);
+  canvas.addEventListener('pointerdown', onDown);
+  canvas.addEventListener('pointermove', onMove);
+  canvas.addEventListener('pointerup', onUp);
+  canvas.addEventListener('pointercancel', onUp);
+
+  // ---------------------------------------------------------------- updates
+
+  const seatSpot = (s: Seat): Placed | null => {
+    const n = ctx.players.length;
+    const b = lay.opps[(s - me() + n) % n - 1];
+    return b ? { x: b.x + b.w / 2, y: b.y + b.h / 2, angle: 0, w: 30 } : null;
+  };
+
+  /** Cards in the air and sounds for what just happened. */
+  const playEvent = (prev: IRView, v: IRView) => {
+    const e = v.last;
+    if (!e) return;
+    const now = performance.now();
+    const openAt: Placed = { ...lay.open, angle: 0, w: lay.pileW };
+    const deckAt: Placed = { ...lay.deck, angle: 0, w: lay.pileW };
+    const mine = e.seat === me();
+    const fly = (card: Card | null, from: Placed | null, to: Placed | null, toOpen: boolean) => {
+      if (from && to && FLY_MS) flights.push({ card, from, to, start: now, toOpen });
+      if (toOpen) underOpen = prev.open;
+    };
+    const names = seatSpot(e.seat);
+    const label = e.card ? cardLabel(e.card) : '';
+    switch (e.kind) {
+      case 'drawDeck':
+        sounds.slide();
+        deeds.set(e.seat, 'drew');
+        if (!mine) fly(null, deckAt, names, false);
+        break;
+      case 'drawOpen':
+        sounds.slide();
+        deeds.set(e.seat, `took ${label}`);
+        if (!mine) fly(e.card ?? null, openAt, names, false);
+        break;
+      case 'discard':
+      case 'timeout':
+        sounds.land();
+        deeds.set(e.seat, `threw ${label}`);
+        fly(e.card ?? null, mine ? throwFrom : names, openAt, true);
+        if (mine && e.kind === 'timeout') say(`Time ran out: ${label} was thrown for you`);
+        break;
+      case 'declare':
+        sounds.horn();
+        fly(e.card ?? null, mine ? throwFrom : names, openAt, true);
+        break;
+      case 'invalidDeclare':
+        sounds.no();
+        sounds.thud();
+        break;
+      case 'drop':
+      case 'timeoutDrop':
+        sounds.thud();
+        break;
+      case 'dealStart':
+        break;
+    }
+    throwFrom = null;
+  };
+
+  const showDeal = () => {
+    ending = false;
+    if (!view || view.phase === 'play') return;
+    dealEl?.remove();
+    dealEl = renderDeal(view, me());
+    box.append(dealEl);
+    helpBtn.hidden = true;
+    coach.hidden = true;
+    if (view.phase === 'dealOver') sounds.clink();
+    updateBar();
+    table.pc.redraw();
+  };
 
   return {
     update(v, who, act) {
-      const isNewDeal = lastDeal !== v.deal;
-      if (lastMoves >= 0 && v.moves !== lastMoves && v.last) {
-        switch (v.last.kind) {
-          case 'dealStart':
-            ctx.sound('shuffle');
-            break;
-          case 'drawDeck':
-          case 'drawOpen':
-            ctx.sound('deal');
-            break;
-          case 'discard':
-            ctx.sound('flip');
-            break;
-          case 'declare':
-            ctx.sound('claim');
-            break;
-          case 'invalidDeclare':
-          case 'drop':
-          case 'timeoutDrop':
-            ctx.sound('error');
-            break;
-          case 'timeout':
-            ctx.sound('tick');
-            break;
-        }
-      } else if (lastMoves < 0) {
-        ctx.sound('shuffle');
+      const prev = view;
+      const sameEyes = who === viewer || v.phase === 'over';
+      const newDeal = !prev || prev.deal !== v.deal || v.moves < prev.moves;
+      if (!prev || v.turnSeq !== prev.turnSeq) turnStart = performance.now();
+      if (newDeal) {
+        arranged.clear();
+        deeds.clear();
+        flights = [];
+        ending = false;
+        clearTimeout(endingTimer);
+        sortBySuit = false;
+        sounds.rails();
       }
-
-      if (v.turnSeq !== lastTurnSeq) {
-        lastTurnSeq = v.turnSeq;
-        turnStartPerf = performance.now();
+      if (newDeal || !sameEyes) {
+        selected = new Set();
+        validSigs = new Set();
+        freshUid = -1;
+        flights = [];
+        drag = null;
+        note = '';
       }
-
-      if (isNewDeal) {
-        groupsBySeat.clear();
-        selectedUids.clear();
-      }
-
       view = v;
-      viewer = who;
+      if (v.phase !== 'over') viewer = who;
       canAct = act;
+      scenery?.show(v.deal, lay.win);
 
-      const me = activeSeat();
-      const myHand = v.hands[me];
-      if (Array.isArray(myHand)) {
-        reconcileHand(me, myHand, isNewDeal);
-        const validUids = new Set(getGroups(me).flatMap((grp) => grp.map((it) => it.uid)));
-        for (const id of [...selectedUids]) {
-          if (!validUids.has(id)) selectedUids.delete(id);
-        }
-      } else {
-        selectedUids.clear();
+      const seat = me();
+      const moved = !!prev && !newDeal && prev.moves !== v.moves;
+      if (moved && sameEyes) playEvent(prev, v);
+      if (!moved && !newDeal && !sameEyes && v.last && v.last.seat !== seat && v.last.card) {
+        deeds.set(v.last.seat, `${v.last.kind === 'drawOpen' ? 'took' : 'threw'} ${cardLabel(v.last.card)}`);
       }
 
-      if (v.turnLimitSec > 0 && v.phase === 'play') {
-        if (!timerInterval) timerInterval = setInterval(() => table.pc.redraw(), 250);
-      } else if (timerInterval) {
-        clearInterval(timerInterval);
-        timerInterval = null;
+      const hand = v.hands[seat];
+      if (Array.isArray(hand)) {
+        if (moved && (v.turn !== seat || !v.drawn)) freshUid = -1;
+        const fromOpen = v.last?.kind === 'drawOpen';
+        const from: Placed = { ...(fromOpen ? lay.open : lay.deck), angle: 0, w: lay.pileW };
+        const before = groups();
+        reconcile(seat, hand, newDeal, from);
+        // The dragged card's place is remembered by index: drop the drag if the hand changed.
+        if (drag && before !== groups() && signature(before.flat()) !== signature(groups().flat())) drag = null;
+        const uids = new Set(groups().flat().map((i) => i.uid));
+        for (const u of [...selected]) if (!uids.has(u)) selected.delete(u);
       }
+      readHand(false);
 
+      if (v.phase === 'play') {
+        dealEl?.remove();
+        dealEl = null;
+        helpBtn.hidden = false;
+      } else if (prev && prev.phase === 'play' && !newDeal) {
+        ending = true;
+        clearTimeout(endingTimer);
+        endingTimer = window.setTimeout(showDeal, ENDING_MS);
+      } else if (!ending && !dealEl) showDeal();
+
+      if (v.turnLimitSec > 0 && v.phase === 'play') clock ??= setInterval(() => table.pc.redraw(), 250);
+      else if (clock) {
+        clearInterval(clock);
+        clock = null;
+      }
       updateBar();
       table.pc.redraw();
-      lastMoves = v.moves;
-      lastDeal = v.deal;
     },
     destroy() {
-      if (timerInterval) clearInterval(timerInterval);
-      table.pc.canvas.removeEventListener('pointerdown', onDown);
-      table.pc.canvas.removeEventListener('pointermove', onMove);
-      table.pc.canvas.removeEventListener('pointerup', onUp);
-      table.pc.canvas.removeEventListener('pointercancel', onUp);
+      if (clock) clearInterval(clock);
+      clearTimeout(noteTimer);
+      clearTimeout(endingTimer);
+      canvas.removeEventListener('pointerdown', onDown);
+      canvas.removeEventListener('pointermove', onMove);
+      canvas.removeEventListener('pointerup', onUp);
+      canvas.removeEventListener('pointercancel', onUp);
       table.destroy();
     },
   };

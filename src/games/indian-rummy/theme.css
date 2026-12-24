@@ -1,0 +1,194 @@
+/* Indian Rummy, "Sleeper Class Rummy": a berth by the window. Everything is scoped to this game. */
+html[data-game="indian-rummy"] {
+  --bg: #17344d;
+  --bg-2: #1f4566;
+  --panel: #1f4566;
+  --panel-2: #2c5d8a;
+  --input-bg: #14304a;
+  --border: #c98d5b;
+  --border-soft: rgba(201, 141, 91, .45);
+  --text: #fff3d6;
+  --dim: #c9d8e2;
+  --accent: #f4c95d;
+  --accent-ink: #3a2110;
+  --danger: #ff9d8c;
+  --warn: #f4c95d;
+  --ir-display: Khand, 'Arial Narrow', sans-serif;
+  --ir-text: Sanchez, Georgia, serif;
+  --ir-paper: #fff8e6;
+  --ir-ink: #3a2110;
+  --ir-red: #8f2d24;
+  --font: Sanchez, Georgia, serif;
+  --font-display: Khand, 'Arial Narrow', sans-serif;
+  background: #17344d;
+}
+html[data-game="indian-rummy"] body {
+  background: #17344d repeating-linear-gradient(90deg, rgba(255, 255, 255, .035) 0 2px, transparent 2px 46px);
+  font-size: 15px;
+}
+html[data-game="indian-rummy"] :is(h1, h2, h3, .modal-title, .curtain-big, .game-name, .room-code, .btn, .seg-main, .sub, .field-label, .chip) {
+  font-family: var(--ir-display);
+}
+html[data-game="indian-rummy"] :is(.mbar-title h2, .modal-title, .curtain-big, .game-name) { font-weight: 700; letter-spacing: .02em; }
+
+/* ---- top bar, buttons, panels ---- */
+html[data-game="indian-rummy"] .mbar { background: var(--ir-red); border-bottom: 3px solid var(--accent); padding-bottom: 5px; }
+html[data-game="indian-rummy"] .mbar-title h2 { font-size: 1.3rem; line-height: 1; color: #fff3d6; }
+html[data-game="indian-rummy"] .mbar-status { font-size: .86rem; color: #ffe6c9; }
+html[data-game="indian-rummy"] .mbar-status.my-turn { color: var(--accent); animation: none; }
+html[data-game="indian-rummy"] .icon-btn { background: rgba(58, 14, 9, .45); border: 1px solid rgba(255, 243, 214, .5); border-radius: 6px; box-shadow: none; }
+html[data-game="indian-rummy"] .icon-btn:hover { background: rgba(58, 14, 9, .75); }
+html[data-game="indian-rummy"] .btn {
+  background: #2c5d8a; border: 1px solid #7fa7c8; border-radius: 6px; color: #fff; box-shadow: 0 2px 0 rgba(0, 0, 0, .3);
+  font-weight: 600; font-size: 1.12rem; line-height: 1.1; letter-spacing: .01em;
+}
+html[data-game="indian-rummy"] .btn:hover:not(:disabled) { background: #356fa5; border-color: #fff; }
+html[data-game="indian-rummy"] .btn.primary { background: var(--accent); border-color: #ffe9b0; color: var(--accent-ink); font-weight: 700; }
+html[data-game="indian-rummy"] .btn.primary:hover:not(:disabled) { background: #ffdc82; }
+html[data-game="indian-rummy"] .btn.danger { background: var(--ir-red); border-color: #e3a196; color: #fff; }
+html[data-game="indian-rummy"] .btn.danger:hover:not(:disabled) { background: #a93a2f; }
+html[data-game="indian-rummy"] .btn.big { font-size: 1.35rem; }
+html[data-game="indian-rummy"] .big-sub { font-family: var(--ir-text); font-weight: 400; opacity: .9; }
+html[data-game="indian-rummy"] :is(.panel, .slot, .chat, .toast) { border-radius: 8px; }
+html[data-game="indian-rummy"] :is(.toast, .chat.in-game) { background: #1f4566; }
+html[data-game="indian-rummy"] :is(.name-input, .code-input, .seat-name, .seat-kind, .game-select, .tiny-select, .chat-input) { border-radius: 6px; font-family: var(--ir-text); }
+html[data-game="indian-rummy"] .seg { border-radius: 6px; border-color: rgba(127, 167, 200, .6); }
+html[data-game="indian-rummy"] .seg-main { font-size: 1.1rem; }
+html[data-game="indian-rummy"] .seg.on { background: var(--accent); border-color: #ffe9b0; color: var(--accent-ink); }
+html[data-game="indian-rummy"] .seg.on .seg-sub { color: var(--accent-ink); }
+html[data-game="indian-rummy"] :is(.sub, .field-label) { font-size: 1rem; font-weight: 600; letter-spacing: .01em; text-transform: none; color: var(--dim); }
+html[data-game="indian-rummy"] .rules { font-size: .95rem; line-height: 1.5; }
+
+/* ---- game page: one scroll area over the full width, so the bar stays put ---- */
+html[data-game="indian-rummy"] .gamepage { flex: none; }
+html[data-game="indian-rummy"] .gamepage-body { flex: 1; min-height: 0; max-width: none; padding-left: max(16px, calc(50% - 304px)); padding-right: max(16px, calc(50% - 304px)); }
+html[data-game="indian-rummy"] .menu { max-width: none; }
+html[data-game="indian-rummy"] .ir-hero { width: 100%; border: 3px solid var(--border); border-radius: 10px; overflow: hidden; background: #e9dcc0; line-height: 0; }
+html[data-game="indian-rummy"] .ir-hero svg { width: 100%; height: auto; display: block; }
+html[data-game="indian-rummy"] .ir-hero text { font-family: var(--ir-display); font-weight: 700; }
+html[data-game="indian-rummy"] .ir-steam path { animation: ir-steam 3.2s ease-in-out infinite; }
+html[data-game="indian-rummy"] .ir-steam path + path { animation-delay: -1.5s; }
+@keyframes ir-steam { 0% { opacity: 0; transform: translateY(5px); } 45% { opacity: 1; } 100% { opacity: 0; transform: translateY(-6px); } }
+
+/* ---- dialogs ---- */
+html[data-game="indian-rummy"] .backdrop { background: rgba(12, 24, 36, .74); backdrop-filter: none; }
+html[data-game="indian-rummy"] .modal { background: #1c3f5e; border: 2px solid var(--border); border-radius: 10px; }
+html[data-game="indian-rummy"] .modal-title { font-size: 1.6rem; line-height: 1.05; }
+html[data-game="indian-rummy"] .modal-close { border-radius: 6px; }
+
+/* ---- hand-off screen: the curtain of the berth ---- */
+html[data-game="indian-rummy"] .curtain {
+  background: linear-gradient(#8a98a4, #5c6670) 0 0 / 100% 7px no-repeat, repeating-linear-gradient(90deg, #1f4566 0 14px, #2c5d8a 14px 30px, #265178 30px 44px);
+}
+html[data-game="indian-rummy"] .curtain-card { background: #17344d; border: 2px solid var(--accent); border-radius: 10px; }
+
+/* ---- match ---- */
+/* Names and points are on the table's own name tags, so the shell's strip would only repeat them. */
+html[data-game="indian-rummy"] .match .strip { display: none; }
+html[data-game="indian-rummy"] .turn-banner {
+  top: 42px; background: var(--ir-red); border: 3px solid var(--accent); border-radius: 8px; color: #fff3d6; padding: 6px 22px 4px; line-height: 1.1;
+}
+html[data-game="indian-rummy"] .turn-warn { background: var(--ir-red); border: 1px solid #fff; border-radius: 6px; }
+html[data-game="indian-rummy"] .table-box { background: #17130f; }
+html[data-game="indian-rummy"] .ir-window { position: absolute; overflow: hidden; contain: strict; }
+html[data-game="indian-rummy"] .ir-window i {
+  position: absolute; left: 0; top: 0; height: 100%; width: calc(100% + var(--tile)); background-size: var(--tile) 100%; background-repeat: repeat-x;
+  animation: ir-roll calc(var(--loop) * 5) linear infinite;
+}
+html[data-game="indian-rummy"] .ir-window .ir-near { animation-duration: var(--loop); }
+html[data-game="indian-rummy"] .ir-window.still i { animation: none; }
+@keyframes ir-roll { to { transform: translateX(calc(-1 * var(--tile))); } }
+
+html[data-game="indian-rummy"] .card-bar { background: #1f4566; border-top: 3px solid #163550; min-height: 61px; padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); }
+html[data-game="indian-rummy"] .card-bar-row { gap: 6px; flex-wrap: nowrap; }
+html[data-game="indian-rummy"] .card-bar-row .btn { flex: 1 1 0; min-width: 0; max-width: 170px; min-height: 46px; padding: 4px 1px; font-size: 1.12rem; letter-spacing: 0; white-space: nowrap; }
+html[data-game="indian-rummy"] .card-bar-row .btn.danger { flex-grow: 1.22; }
+html[data-game="indian-rummy"] .card-bar-row .btn:only-child { max-width: 320px; }
+html[data-game="indian-rummy"] .card-bar-row .btn:disabled { opacity: 1; background: #294d6b; border-color: #46708f; color: #9fb8ca; box-shadow: none; }
+
+html[data-game="indian-rummy"] .ir-help {
+  position: absolute; z-index: 2; width: 34px; height: 34px; padding: 0; border-radius: 50%; border: 2px solid #fff3d6;
+  background: var(--ir-red); color: #fff3d6; font: 700 1.2rem/1 var(--ir-display); box-shadow: 0 2px 5px rgba(0, 0, 0, .4);
+}
+html[data-game="indian-rummy"] .ir-coach {
+  position: absolute; z-index: 4; left: 0; right: 0; margin: 0 auto; width: min(340px, calc(100% - 20px)); padding: 10px 14px 12px 20px;
+  background: var(--ir-paper); color: var(--ir-ink); border-left: 6px dotted var(--ir-red); border-radius: 4px; box-shadow: 0 8px 26px rgba(0, 0, 0, .55);
+}
+html[data-game="indian-rummy"] .ir-coach h3 { font-size: 1.3rem; line-height: 1.1; color: var(--ir-red); }
+html[data-game="indian-rummy"] .ir-coach p { margin: 4px 0 10px; font-size: .95rem; line-height: 1.4; }
+html[data-game="indian-rummy"] .ir-coach div { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+html[data-game="indian-rummy"] .ir-coach .btn { min-height: 40px; }
+
+@media (min-width: 848px) and (min-height: 521px) {
+  html[data-game="indian-rummy"] .turn-banner { top: 16%; }
+}
+
+/* ---- end of a deal ---- */
+html[data-game="indian-rummy"] .ir-deal {
+  position: absolute; inset: 0; z-index: 3; overflow-y: auto; padding: 10px 10px 14px; touch-action: pan-y;
+  background: #17344d; color: var(--ir-ink);
+}
+html[data-game="indian-rummy"] .ir-deal > * { max-width: 760px; margin: 0 auto 7px; }
+html[data-game="indian-rummy"] .ir-deal header { color: var(--text); text-align: center; }
+html[data-game="indian-rummy"] .ir-deal h3 { font-size: 1.6rem; line-height: 1.1; color: var(--accent); }
+html[data-game="indian-rummy"] .ir-deal header p { margin: 2px 0; font-size: .92rem; line-height: 1.35; }
+html[data-game="indian-rummy"] .ir-deal .ir-deal-mode { color: var(--dim); font-size: .82rem; }
+html[data-game="indian-rummy"] .ir-seat { background: var(--ir-paper); border-left: 7px solid var(--ink); border-radius: 5px; padding: 5px 9px 6px; }
+html[data-game="indian-rummy"] .ir-seat.won { background: var(--accent); }
+html[data-game="indian-rummy"] .ir-seat.out { opacity: .7; }
+html[data-game="indian-rummy"] .ir-seat-head { display: flex; align-items: baseline; gap: 10px; font: 700 1.2rem/1.15 var(--ir-display); }
+html[data-game="indian-rummy"] .ir-seat-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html[data-game="indian-rummy"] .ir-seat-pts { color: var(--ir-red); }
+html[data-game="indian-rummy"] .ir-seat.won .ir-seat-pts { color: #23541f; }
+html[data-game="indian-rummy"] .ir-seat-total { font-weight: 500; font-size: 1.05rem; }
+html[data-game="indian-rummy"] .ir-seat-why { margin: 0; font-size: .82rem; line-height: 1.3; }
+html[data-game="indian-rummy"] .ir-strip { display: flex; flex-wrap: wrap; gap: 3px 10px; margin-top: 4px; }
+html[data-game="indian-rummy"] .ir-meld { margin: 0; line-height: 0; }
+html[data-game="indian-rummy"] .ir-meld figcaption { font: 600 .8rem/1.1 var(--ir-display); }
+html[data-game="indian-rummy"] .ir-meld.loose figcaption { color: var(--ir-red); }
+
+/* ---- match results: the journey ticket ---- */
+html[data-game="indian-rummy"] .modal.results { width: min(470px, 100%); }
+html[data-game="indian-rummy"] .ir-results { margin-top: 10px; background: var(--ir-paper); color: var(--ir-ink); border-left: 6px dotted #1c3f5e; border-radius: 4px; padding: 8px 10px 10px; }
+html[data-game="indian-rummy"] .ir-res-head { display: flex; justify-content: space-between; font: 700 1.25rem/1.1 var(--ir-display); color: var(--ir-red); border-bottom: 2px dashed var(--border); padding-bottom: 4px; }
+html[data-game="indian-rummy"] .ir-res-scroll { overflow-x: auto; }
+html[data-game="indian-rummy"] .ir-results table { width: 100%; border-collapse: collapse; font: 500 1.08rem/1.2 var(--ir-display); font-variant-numeric: tabular-nums; }
+html[data-game="indian-rummy"] .ir-results :is(td, thead th) { text-align: center; padding: 4px 5px; min-width: 26px; }
+html[data-game="indian-rummy"] .ir-results thead th { font-weight: 500; font-size: .92rem; }
+html[data-game="indian-rummy"] .ir-results :is(tbody th, thead th:first-child) {
+  text-align: left; position: sticky; left: 0; background: var(--ir-paper); max-width: 104px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600;
+}
+html[data-game="indian-rummy"] .ir-results tbody tr { border-top: 1px solid rgba(201, 141, 91, .5); }
+html[data-game="indian-rummy"] .ir-results tr.won :is(th, td) { background: #ffe7a6; }
+html[data-game="indian-rummy"] .ir-dot { display: inline-block; width: 9px; height: 9px; margin-right: 6px; border: 1px solid var(--ir-ink); border-radius: 50%; background: var(--ink); }
+html[data-game="indian-rummy"] .ir-results td.punched { background: radial-gradient(circle, #23541f 0 11px, transparent 11.5px); color: #fff; }
+html[data-game="indian-rummy"] .ir-results tr.won td.punched { background: radial-gradient(circle, #23541f 0 11px, #ffe7a6 11.5px); }
+html[data-game="indian-rummy"] .ir-results :is(td, th).total { position: sticky; right: 0; background: var(--ir-paper); font-weight: 700; border-left: 1px dashed var(--border); }
+html[data-game="indian-rummy"] .ir-results tr.won td.total { background: #ffe7a6; }
+html[data-game="indian-rummy"] .ir-res-key { margin: 6px 0; font-size: .8rem; }
+html[data-game="indian-rummy"] .ir-facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+html[data-game="indian-rummy"] .ir-fact { min-width: 0; display: flex; flex-direction: column; padding: 5px 6px; border: 1px dashed var(--border); border-radius: 4px; }
+html[data-game="indian-rummy"] .ir-fact span { font: 500 .88rem/1.05 var(--ir-display); }
+html[data-game="indian-rummy"] .ir-fact b { font: 700 1.25rem/1.2 var(--ir-display); color: var(--ir-red); }
+html[data-game="indian-rummy"] .ir-fact small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---- phone on its side ---- */
+@media (orientation: landscape) and (max-height: 520px) {
+  html[data-game="indian-rummy"] .match { grid-template-columns: minmax(0, 1fr); }
+  html[data-game="indian-rummy"] .match .mbar-title { display: flex; align-items: baseline; gap: 14px; }
+  html[data-game="indian-rummy"] .match .mbar-title h2 { flex: none; }
+  html[data-game="indian-rummy"] .card-bar { width: calc(112px + env(safe-area-inset-right)); border-top: 0; border-left: 3px solid #163550; padding: 6px calc(6px + env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) 6px; }
+  html[data-game="indian-rummy"] .card-bar-row { height: 100%; }
+  html[data-game="indian-rummy"] .card-bar-row .btn { max-width: none; min-height: 38px; flex: 1 1 0; }
+  html[data-game="indian-rummy"] .card-bar-row .btn.danger { flex-grow: 1; }
+  html[data-game="indian-rummy"] .card-bar-row .btn:only-child { flex: none; min-height: 60px; margin: auto 0; white-space: normal; }
+  html[data-game="indian-rummy"] .turn-warn { top: 42%; left: calc(72% - 40px); }
+  html[data-game="indian-rummy"] .turn-banner { top: 45%; left: calc(72% - 40px); font-size: 1.6rem; }
+  html[data-game="indian-rummy"] .gamepage-body { padding-left: max(16px, calc(50% - 344px)); padding-right: max(16px, calc(50% - 344px)); }
+  html[data-game="indian-rummy"] .ir-hero { max-width: 380px; margin: 0 auto; }
+  html[data-game="indian-rummy"] .ir-coach { padding-top: 6px; padding-bottom: 8px; }
+  html[data-game="indian-rummy"] .ir-coach p { margin-bottom: 6px; font-size: .9rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-game="indian-rummy"] :is(.ir-window i, .ir-steam path) { animation: none !important; }
+}

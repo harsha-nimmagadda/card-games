@@ -1,9 +1,9 @@
 import { cardLabel, draw, isJoker, parseCards, RANKS, shuffledDeck, type Card } from '../../cards/deck';
 import { makeRng, shuffle } from '../rng';
 import type { GameEngine, PlayerInfo, Seat, ViewSummary } from '../types';
-import { isInt, isObj, pick } from '../util';
+import { isInt, isIntArray, isObj, pick } from '../util';
 import { botMove } from './bot';
-import { bestGrouping, validateDeclaration } from './melds';
+import { bestGrouping, cardPoints, isWildJoker, validateDeclaration, visualGrouping } from './melds';
 
 export type IRMode = 'pool101' | 'pool201' | 'deals2' | 'deals3';
 export type TurnTimer = 0 | 30 | 45;
@@ -45,7 +45,11 @@ export function modeConfig(mode: IRMode): {
 }
 
 export const INVALID_DECLARE_PENALTY = 80;
-export const DEAL_OVER_WAIT_MS = 6000;
+/** The next deal starts by itself after this long; anyone can start it sooner. */
+export const DEAL_OVER_WAIT_MS = 12000;
+/** Pass & play: how long a player keeps their own view after moving. */
+const LINGER_MS = 1400;
+const MAX_HISTORY = 400;
 
 export type DealSeatStatus = 'declared' | 'dropped' | 'invalid' | 'lost' | 'wonByDefault' | 'eliminated';
 
@@ -64,6 +68,19 @@ export interface IREvent {
   points?: number;
 }
 
+/** One finished deal, for the score ticket and the match results. Everything in it was shown when the deal ended. */
+export interface DealRecord {
+  /** Points taken in this deal per seat; -1 = already out of the match. */
+  points: number[];
+  winner: Seat;
+  /** True when the winner declared, false when everyone else left the deal. */
+  declared: boolean;
+  /** Turns the winner took. */
+  turns: number;
+  /** Points each seat avoided by dropping instead of being caught with that hand. */
+  saved: number[];
+}
+
 export interface IRState {
   names: string[];
   mode: IRMode;
@@ -71,6 +88,8 @@ export interface IRState {
   hands: Card[][];
   deck: Card[];
   open: Card[];
+  /** The top of the open pile is still the card turned up by the deal (nobody threw it). */
+  openDealt: boolean;
   wildCard: Card;
   wildRank: string;
   scores: number[];
@@ -79,6 +98,8 @@ export interface IRState {
   invalidDeclared: boolean[];
   eliminated: boolean[];
   hasDrawn: boolean[];
+  /** Turns each seat has drawn a card on, this deal. */
+  turns: number[];
   consecutiveTimeouts: number[];
   lastOpenPick: (Card | null)[];
   dealer: Seat;
@@ -93,6 +114,7 @@ export interface IRState {
   last: IREvent | null;
   dealGroups: (DealSeatInfo | null)[] | null;
   winnerSeats: Seat[] | null;
+  history: DealRecord[];
   rng: number;
 }
 
@@ -112,6 +134,8 @@ export interface IRView {
   deck: number;
   open: Card | null;
   openCount: number;
+  /** The open card is a joker somebody threw: it may not be picked up. */
+  openLocked: boolean;
   wildCard: Card;
   wildRank: string;
   scores: number[];
@@ -129,9 +153,25 @@ export interface IRView {
   last: IREvent | null;
   dealGroups: (DealSeatInfo | null)[] | null;
   winnerSeats: Seat[] | null;
+  history: DealRecord[];
 }
 
 const isRank = (x: unknown): x is string => typeof x === 'string' && x.length === 1 && RANKS.includes(x);
+
+/**
+ * The card the player in turn has just taken from the open pile. It may not be thrown again in the same turn.
+ * (With two packs its twin is locked too: throwing it would leave the table exactly as if nothing was drawn.)
+ */
+export function takenOpen(s: { drawn: boolean; last: IREvent | null }): Card | null {
+  return s.drawn && s.last?.kind === 'drawOpen' ? (s.last.card ?? null) : null;
+}
+
+/** A thrown joker stays on the pile, unless there is no other card left to draw. */
+function isOpenLocked(s: IRState): boolean {
+  const top = s.open[s.open.length - 1];
+  if (top === undefined || s.openDealt || !isWildJoker(top, s.wildRank)) return false;
+  return s.deck.length > 0 || s.open.length > 1;
+}
 
 function removeOne(hand: readonly Card[], card: Card): Card[] | null {
   const i = hand.indexOf(card);
@@ -172,6 +212,7 @@ function dealNewHand(
   now: number,
   moves: number,
   turnSeq: number,
+  history: DealRecord[],
 ): IRState {
   const n = names.length;
   const rng = makeRng(seed);
@@ -203,6 +244,7 @@ function dealNewHand(
     hands,
     deck: finalDeck,
     open: openArr,
+    openDealt: true,
     wildCard,
     wildRank,
     scores,
@@ -211,6 +253,7 @@ function dealNewHand(
     invalidDeclared: Array(n).fill(false),
     eliminated,
     hasDrawn: Array(n).fill(false),
+    turns: Array(n).fill(0),
     consecutiveTimeouts: Array(n).fill(0),
     lastOpenPick: Array(n).fill(null),
     dealer,
@@ -225,6 +268,7 @@ function dealNewHand(
     last: { seat: firstTurn, kind: 'dealStart' },
     dealGroups: null,
     winnerSeats: null,
+    history,
     rng: rng.state(),
   };
 }
@@ -245,6 +289,25 @@ export function init(players: PlayerInfo[], settings: IRSettings, seed: number, 
     now,
     0,
     1,
+    [],
+  );
+}
+
+function nextDeal(s: IRState, now: number): IRState {
+  const nextDealer = nextSeatWhere(s.dealer, s.hands.length, (i) => !s.eliminated[i]);
+  return dealNewHand(
+    s.names,
+    s.mode,
+    s.turnTimer,
+    s.scores.slice(),
+    s.eliminated.slice(),
+    nextDealer,
+    s.deal + 1,
+    s.rng,
+    now,
+    s.moves + 1,
+    s.turnSeq + 1,
+    s.history,
   );
 }
 
@@ -280,7 +343,7 @@ function buildDealGroups(
 }
 
 function concludeDeal(
-  s: IRState,
+  before: IRState,
   dealPoints: number[],
   scores: number[],
   dealGroups: (DealSeatInfo | null)[],
@@ -288,8 +351,19 @@ function concludeDeal(
   last: IREvent,
   now: number,
 ): IRState {
-  const cfg = modeConfig(s.mode);
-  const eliminated = s.eliminated.slice();
+  const cfg = modeConfig(before.mode);
+  const eliminated = before.eliminated.slice();
+  const winner = dealWinners[0] ?? last.seat;
+  const record: DealRecord = {
+    points: dealPoints.map((p, i) => (before.eliminated[i] ? -1 : p)),
+    winner,
+    declared: last.kind === 'declare',
+    turns: before.turns[winner]!,
+    saved: dealPoints.map((p, i) =>
+      before.dropped[i] && !before.invalidDeclared[i] ? Math.max(0, bestGrouping(before.hands[i]!, before.wildRank).points - p) : 0,
+    ),
+  };
+  const s: IRState = { ...before, history: [...before.history, record].slice(-MAX_HISTORY) };
 
   if (cfg.poolLimit !== null) {
     for (let i = 0; i < eliminated.length; i++) {
@@ -388,12 +462,6 @@ function applyDropOrInvalid(
   now: number,
 ): IRState {
   const n = s.hands.length;
-  const hands = s.hands.map((h) => h.slice());
-  const open = s.open.slice();
-  if (s.drawn && hands[seat]!.length > 13) {
-    const extra = hands[seat]!.pop()!;
-    open.push(extra);
-  }
   const dropped = s.dropped.slice();
   dropped[seat] = true;
   const invalidDeclared = s.invalidDeclared.slice();
@@ -415,8 +483,6 @@ function applyDropOrInvalid(
 
   const nextState: IRState = {
     ...s,
-    hands,
-    open,
     dropped,
     invalidDeclared,
     dealPoints,
@@ -449,20 +515,7 @@ export function apply(s: IRState, seat: Seat, a: IRAction, now: number): IRState
 
   if (a.t === 'next') {
     if (s.phase !== 'dealOver') return null;
-    const nextDealer = nextSeatWhere(s.dealer, n, (i) => !s.eliminated[i]);
-    return dealNewHand(
-      s.names,
-      s.mode,
-      s.turnTimer,
-      s.scores.slice(),
-      s.eliminated.slice(),
-      nextDealer,
-      s.deal + 1,
-      s.rng,
-      now,
-      s.moves + 1,
-      s.turnSeq + 1,
-    );
+    return nextDeal(s, now);
   }
 
   if (s.phase !== 'play' || seat !== s.turn || s.dropped[seat] || s.eliminated[seat]) return null;
@@ -477,6 +530,8 @@ export function apply(s: IRState, seat: Seat, a: IRAction, now: number): IRState
       hands[seat]!.push(res.card);
       const hasDrawn = s.hasDrawn.slice();
       hasDrawn[seat] = true;
+      const turns = s.turns.slice();
+      turns[seat] = turns[seat]! + 1;
       const timeouts = s.consecutiveTimeouts.slice();
       timeouts[seat] = 0;
       return {
@@ -487,6 +542,7 @@ export function apply(s: IRState, seat: Seat, a: IRAction, now: number): IRState
         rng: res.rng,
         drawn: true,
         hasDrawn,
+        turns,
         consecutiveTimeouts: timeouts,
         moves: s.moves + 1,
         last: { seat, kind: 'drawDeck' },
@@ -494,13 +550,15 @@ export function apply(s: IRState, seat: Seat, a: IRAction, now: number): IRState
     }
 
     case 'drawOpen': {
-      if (s.drawn || s.open.length === 0) return null;
+      if (s.drawn || s.open.length === 0 || isOpenLocked(s)) return null;
       const open = s.open.slice();
       const top = open.pop()!;
       const hands = s.hands.map((h) => h.slice());
       hands[seat]!.push(top);
       const hasDrawn = s.hasDrawn.slice();
       hasDrawn[seat] = true;
+      const turns = s.turns.slice();
+      turns[seat] = turns[seat]! + 1;
       const timeouts = s.consecutiveTimeouts.slice();
       timeouts[seat] = 0;
       const lastOpenPick = s.lastOpenPick.slice();
@@ -509,8 +567,10 @@ export function apply(s: IRState, seat: Seat, a: IRAction, now: number): IRState
         ...s,
         hands,
         open,
+        openDealt: false,
         drawn: true,
         hasDrawn,
+        turns,
         consecutiveTimeouts: timeouts,
         lastOpenPick,
         moves: s.moves + 1,
@@ -519,7 +579,7 @@ export function apply(s: IRState, seat: Seat, a: IRAction, now: number): IRState
     }
 
     case 'discard': {
-      if (!s.drawn) return null;
+      if (!s.drawn || a.card === takenOpen(s)) return null;
       const nextHand = removeOne(s.hands[seat]!, a.card);
       if (!nextHand) return null;
       const hands = s.hands.map((h) => h.slice());
@@ -532,6 +592,7 @@ export function apply(s: IRState, seat: Seat, a: IRAction, now: number): IRState
         ...s,
         hands,
         open,
+        openDealt: false,
         drawn: false,
         consecutiveTimeouts: timeouts,
         turn: nextTurn,
@@ -543,13 +604,13 @@ export function apply(s: IRState, seat: Seat, a: IRAction, now: number): IRState
     }
 
     case 'drop': {
-      const firstDrop = !s.hasDrawn[seat] && !s.drawn;
-      const penalty = firstDrop ? cfg.firstDrop : cfg.middleDrop;
+      if (s.drawn) return null;
+      const penalty = s.hasDrawn[seat] ? cfg.middleDrop : cfg.firstDrop;
       return applyDropOrInvalid(s, seat, penalty, false, false, now);
     }
 
     case 'declare': {
-      if (!s.drawn) return null;
+      if (!s.drawn || a.discard === takenOpen(s)) return null;
       const rem = removeOne(s.hands[seat]!, a.discard);
       if (!rem) return null;
       const flat = a.groups.flat();
@@ -561,7 +622,7 @@ export function apply(s: IRState, seat: Seat, a: IRAction, now: number): IRState
       const timeouts = s.consecutiveTimeouts.slice();
       timeouts[seat] = 0;
 
-      const sAfterDiscard: IRState = { ...s, hands, open, consecutiveTimeouts: timeouts, drawn: false };
+      const sAfterDiscard: IRState = { ...s, hands, open, openDealt: false, consecutiveTimeouts: timeouts, drawn: false };
 
       if (!validateDeclaration(a.groups, s.wildRank)) {
         return applyDropOrInvalid(sAfterDiscard, seat, INVALID_DECLARE_PENALTY, true, false, now);
@@ -592,24 +653,20 @@ export function apply(s: IRState, seat: Seat, a: IRAction, now: number): IRState
   }
 }
 
+/** Time ran out after drawing: throw the drawn card back, or the costliest loose card if it came from the open pile. */
+function timeoutDiscard(hand: readonly Card[], taken: Card | null, wildRank: string): Card {
+  const drawn = hand[hand.length - 1]!;
+  if (taken === null) return drawn;
+  const others = hand.filter((c) => c !== taken);
+  const loose = visualGrouping(hand, wildRank).deadwood.filter((c) => c !== taken && !isWildJoker(c, wildRank));
+  const from = loose.length > 0 ? loose : others;
+  return from.reduce((a, b) => (cardPoints(b, wildRank) > cardPoints(a, wildRank) ? b : a));
+}
+
 export function tick(s: IRState, now: number): IRState | null {
   if (s.phase === 'dealOver') {
     if (now - s.dealOverAt < DEAL_OVER_WAIT_MS) return null;
-    const n = s.hands.length;
-    const nextDealer = nextSeatWhere(s.dealer, n, (i) => !s.eliminated[i]);
-    return dealNewHand(
-      s.names,
-      s.mode,
-      s.turnTimer,
-      s.scores.slice(),
-      s.eliminated.slice(),
-      nextDealer,
-      s.deal + 1,
-      s.rng,
-      now,
-      s.moves + 1,
-      s.turnSeq + 1,
-    );
+    return nextDeal(s, now);
   }
 
   if (s.phase !== 'play' || s.turnTimer === 0) return null;
@@ -621,8 +678,7 @@ export function tick(s: IRState, now: number): IRState | null {
 
   if (timeouts[seat]! >= 3) {
     const cfg = modeConfig(s.mode);
-    const firstDrop = !s.hasDrawn[seat] && !s.drawn;
-    const penalty = firstDrop ? cfg.firstDrop : cfg.middleDrop;
+    const penalty = s.hasDrawn[seat] ? cfg.middleDrop : cfg.firstDrop;
     return applyDropOrInvalid({ ...s, consecutiveTimeouts: timeouts }, seat, penalty, false, true, now);
   }
 
@@ -647,21 +703,26 @@ export function tick(s: IRState, now: number): IRState | null {
       return null;
     }
   } else {
-    discarded = hands[seat]!.pop()!;
+    discarded = timeoutDiscard(hands[seat]!, takenOpen(s), s.wildRank);
+    hands[seat] = removeOne(hands[seat]!, discarded)!;
     open.push(discarded);
   }
 
   const hasDrawn = s.hasDrawn.slice();
   hasDrawn[seat] = true;
+  const turns = s.turns.slice();
+  if (!s.drawn) turns[seat] = turns[seat]! + 1;
   const nextTurn = nextSeatWhere(seat, n, (i) => !s.dropped[i] && !s.eliminated[i]);
   return {
     ...s,
     hands,
     deck,
     open,
+    openDealt: false,
     rng,
     drawn: false,
     hasDrawn,
+    turns,
     consecutiveTimeouts: timeouts,
     turn: nextTurn,
     turnStartedAt: now,
@@ -682,6 +743,7 @@ export function view(s: IRState, seat: Seat | null): IRView {
     deck: s.deck.length,
     open: s.open.length > 0 ? s.open[s.open.length - 1]! : null,
     openCount: s.open.length,
+    openLocked: isOpenLocked(s),
     wildCard: s.wildCard,
     wildRank: s.wildRank,
     scores: s.scores.slice(),
@@ -699,6 +761,7 @@ export function view(s: IRState, seat: Seat | null): IRView {
     last: s.last,
     dealGroups: s.phase === 'play' ? null : s.dealGroups,
     winnerSeats: s.phase === 'play' ? null : s.winnerSeats,
+    history: s.history,
   };
 }
 
@@ -727,6 +790,17 @@ function parseDealSeatInfo(x: unknown): DealSeatInfo | null {
   return x as unknown as DealSeatInfo;
 }
 
+function isDealRecord(x: unknown, n: number): boolean {
+  if (!isObj(x)) return false;
+  return (
+    isIntArray(x.points, n, -1, 80) &&
+    isInt(x.winner, 0, n - 1) &&
+    typeof x.declared === 'boolean' &&
+    isInt(x.turns, 0, 1e5) &&
+    isIntArray(x.saved, n, 0, 80)
+  );
+}
+
 export function parseView(x: unknown): IRView | null {
   if (!isObj(x)) return null;
   const {
@@ -737,6 +811,7 @@ export function parseView(x: unknown): IRView | null {
     deck,
     open,
     openCount,
+    openLocked,
     wildCard,
     wildRank,
     scores,
@@ -754,6 +829,7 @@ export function parseView(x: unknown): IRView | null {
     last,
     dealGroups,
     winnerSeats,
+    history,
   } = x;
 
   if (!Array.isArray(names) || names.length < 2 || names.length > 6) return null;
@@ -767,6 +843,7 @@ export function parseView(x: unknown): IRView | null {
 
   if (!isInt(deck, 0, 106) || !isInt(openCount, 0, 106)) return null;
   if (open !== null && parseCards([open], 1) === null) return null;
+  if (typeof openLocked !== 'boolean') return null;
   if (parseCards([wildCard], 1) === null || !isRank(wildRank)) return null;
 
   if (!Array.isArray(scores) || scores.length !== n || !scores.every((v) => isInt(v, 0, 1e5))) return null;
@@ -798,62 +875,76 @@ export function parseView(x: unknown): IRView | null {
     if (!Array.isArray(winnerSeats) || winnerSeats.length > n || !winnerSeats.every((s) => isInt(s, 0, n - 1))) return null;
   }
 
+  if (!Array.isArray(history) || history.length > MAX_HISTORY || !history.every((d) => isDealRecord(d, n))) return null;
+
   return x as unknown as IRView;
+}
+
+/** 'Aces', '7s', 'Kings': the rank that is wild this deal. */
+export function wildName(rank: string): string {
+  const names: Record<string, string> = { A: 'Aces', T: '10s', J: 'Jacks', Q: 'Queens', K: 'Kings' };
+  return names[rank] ?? `${rank}s`;
+}
+
+const pts = (n: number): string => `${n} point${n === 1 ? '' : 's'}`;
+
+/** What just happened, in one line. */
+export function eventText(v: IRView): string {
+  const e = v.last;
+  if (!e) return '';
+  const who = v.names[e.seat] ?? '?';
+  const card = e.card ? cardLabel(e.card) : 'a card';
+  switch (e.kind) {
+    case 'dealStart':
+      return `Deal ${v.deal}${v.totalDeals ? ` of ${v.totalDeals}` : ''}: ${wildName(v.wildRank)} are jokers`;
+    case 'drawDeck':
+      return `${who} drew from the deck`;
+    case 'drawOpen':
+      return `${who} took ${card}`;
+    case 'discard':
+      return `${who} threw ${card}`;
+    case 'declare':
+      return `${who} declared`;
+    case 'invalidDeclare':
+      return `${who} declared a hand that was not complete (+${e.points ?? INVALID_DECLARE_PENALTY})`;
+    case 'drop':
+      return `${who} dropped (+${e.points ?? 0})`;
+    case 'timeout':
+      return `${who} ran out of time and threw ${card}`;
+    case 'timeoutDrop':
+      return `${who} missed 3 turns and was dropped (+${e.points ?? 0})`;
+  }
+}
+
+/** Why the match is over. */
+function matchEndText(v: IRView, winners: readonly Seat[]): string {
+  const names = winners.map((w) => v.names[w] ?? '?').join(' and ');
+  if (winners.length === 0) return 'The match is over.';
+  const score = v.scores[winners[0]!] ?? 0;
+  const limit = modeConfig(v.mode).poolLimit;
+  if (limit !== null) {
+    return `${names} finished on ${pts(score)}. Everyone else reached ${limit} and is out.`;
+  }
+  return winners.length > 1
+    ? `${names} are level on ${pts(score)}, the lowest total after ${v.deal} deals.`
+    : `${names} has the lowest total after ${v.deal} deals: ${pts(score)}.`;
 }
 
 export function summary(v: IRView): ViewSummary {
   const scores = v.scores.map((sc, i) => (v.eliminated[i] ? `${sc} (out)` : sc));
-  const who = v.last ? (v.names[v.last.seat] ?? '?') : '';
-  let status: string | undefined;
-
-  if (v.last) {
-    switch (v.last.kind) {
-      case 'dealStart':
-        status = `Deal ${v.deal}${v.totalDeals ? `/${v.totalDeals}` : ''} · Wild: ${cardLabel(v.wildRank + 'S').slice(0, -1)}`;
-        break;
-      case 'drawDeck':
-        status = `${who} drew from deck`;
-        break;
-      case 'drawOpen':
-        status = `${who} took ${v.last.card ? cardLabel(v.last.card) : 'card'} from open pile`;
-        break;
-      case 'discard':
-        status = `${who} discarded ${v.last.card ? cardLabel(v.last.card) : ''}`;
-        break;
-      case 'declare':
-        status = `${who} declared!`;
-        break;
-      case 'invalidDeclare':
-        status = `${who} made an invalid declaration (+80 pts)`;
-        break;
-      case 'drop':
-        status = `${who} dropped (+${v.last.points ?? 0} pts)`;
-        break;
-      case 'timeout':
-        status = `${who} timed out (auto-discard ${v.last.card ? cardLabel(v.last.card) : ''})`;
-        break;
-      case 'timeoutDrop':
-        status = `${who} dropped after 3 timeouts (+${v.last.points ?? 0} pts)`;
-        break;
-    }
-  }
+  const status = eventText(v) || undefined;
 
   if (v.phase === 'over') {
     const winners = v.winnerSeats ?? [];
-    const wNames = winners.map((w) => v.names[w] ?? '?').join(' & ');
-    const text =
-      winners.length > 0
-        ? `${wNames} ${winners.length > 1 ? 'tie' : 'wins'} (${winners.map((w) => `${v.scores[w]} pts`).join(' / ')})`
-        : 'Match complete';
-    return { toAct: [], scores, status, outcome: { winners, text } };
+    return { toAct: [], scores, status, outcome: { winners, text: matchEndText(v, winners) } };
   }
 
-  if (v.phase === 'dealOver') {
-    const toAct = v.eliminated.map((e, i) => (e ? -1 : i)).filter((i) => i >= 0);
-    return { toAct, scores, status: status ?? `Deal ${v.deal} complete`, outcome: null, quiet: true };
-  }
+  // Anyone may start the next deal, also a player who is out and only watching.
+  if (v.phase === 'dealOver') return { toAct: v.names.map((_, i) => i), scores, status, outcome: null, quiet: true };
 
-  return { toAct: [v.turn], scores, status, outcome: null };
+  // Pass & play: the player who moved sees their card land before the hand-off screen. Nothing to see on a new deal.
+  const lingerMs = v.last?.kind === 'dealStart' ? undefined : LINGER_MS;
+  return { toAct: [v.turn], scores, status, outcome: null, lingerMs };
 }
 
 export function parseAction(x: unknown): IRAction | null {
