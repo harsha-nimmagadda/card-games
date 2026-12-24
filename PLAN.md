@@ -112,7 +112,8 @@ start and results screens), ready to split out later. Claude only, one game at a
 - **Least Count "Light Hand": done** (24 Dec 2026). Notes under "Least Count" below.
 - **Hearts "Thorn Queen": done** (24 Dec 2026). Notes under "Hearts" below.
 - **Spades "Late Set": done** (24 Dec 2026). Notes under "Spades" below.
-- **Next: Bluff**, then Crazy Eights, Go Fish, Solitaire.
+- **Bluff "Tall Story": done** (24 Dec 2026). Notes under "Bluff" below.
+- **Next: Crazy Eights**, then Go Fish, Solitaire.
 
 Approved rule decisions, to be done in each game's own pass:
 - Teen Patti: a seen player may not demand a Show against a blind player (done).
@@ -213,6 +214,21 @@ Approved rule decisions, to be done in each game's own pass:
 - Hard bot: deals the unseen cards at random and plays every legal card out over 80 deals (160 for the bid and Nil), about 1 to 3 ms a
   move. Wins 92% against a pair of Normals (was 55%). Normal now ducks once the bid is made; Easy bids roughly right and plays a random
   card about one time in five, so Normal wins 77% against it (was 98%). Tests: `tests/spades-bots.test.ts`.
+
+### Bluff
+
+- Dark interview room; the claim is typed on a paper sheet, the red stamp gives the verdict. Rubik Dirt only for big words, it is muddy
+  when small.
+- The hand is grouped by rank (suits do not matter here): each tap adds one more card of that rank. Fits 40 and more cards on a phone.
+- After a call the engine rests (`restUntil`, `REVEAL_MS` + `REVEAL_CARD_MS` per card, `toAct` empty) so everybody sees the cards.
+- `accept` lets a claim pass; when every caller has accepted it stands at once. Bots wait for people who have not accepted.
+- Several people on one device: the screen stays after a claim, the hand is turned over and there is a button per person plus "Nobody".
+  This uses the shared `UICtx.actAs(seat, action)` (only for seats of this device) and `lingerMs` = the time to call.
+- `log` in the view holds only public facts; `stats` (lies nobody saw) only when the match is over.
+- When every person is out of cards the match ends; the bots are placed by cards left (`stopWithoutPeople`).
+- Bots decide once per claim (from the claim's number, not fresh dice). Hard weighs the chance of a lie against the pile for both
+  outcomes and mixes spare cards into its claims: first in 86% against three Normals (even 25%), 79% against two, 71% against five.
+  Normal: 55% against two Easy (even 33%), 45% against three. Tests: `tests/bluff-bots.test.ts`.
 
 ### Indian Rummy
 

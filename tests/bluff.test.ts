@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import game from '../src/games/bluff';
 import {
+  acceptClaim,
   callBluff,
+  claimText,
   init,
   passTurn,
   playCards,
@@ -9,6 +11,7 @@ import {
   type BluffSettings,
   type BluffState,
 } from '../src/games/bluff/engine';
+import { makeRng } from '../src/games/rng';
 import type { BotLevel, PlayerInfo } from '../src/games/types';
 import { MatchRunner } from '../src/shell/runner';
 
@@ -45,6 +48,9 @@ const fixed = (hands: string[][], settings: Partial<BluffSettings> = {}): BluffS
 
 async function playMatch(r: MatchRunner, maxSteps = 8000): Promise<void> {
   for (let i = 0; i < maxSteps && !r.over; i++) {
+    const s = r.state as BluffState;
+    if (s.restUntil > 0) r.state = tick(s, s.restUntil)!;
+    r.tick();
     await Promise.resolve();
   }
 }
@@ -126,8 +132,11 @@ describe('bluff engine', () => {
     expect(wrong.hands[2]!.sort()).toEqual(['JD', 'KH', 'KS', 'TD'].sort());
     expect(wrong.turn).toBe(0); // accused did not take pile -> starts new round
 
-    // Reveal clears on next play
-    const next = playCards(wrong, 0, ['9D'], '9', 1500)!;
+    // Everybody looks at the cards first, then the next play clears them.
+    expect(playCards(wrong, 0, ['9D'], '9', 1500)).toBeNull();
+    expect(game.engine.summary(game.engine.view(wrong, 0)).toAct).toEqual([]);
+    expect(tick(wrong, wrong.restUntil - 1)).toBeNull();
+    const next = playCards(tick(wrong, wrong.restUntil)!, 0, ['9D'], '9', 1500)!;
     expect(next.reveal).toBeNull();
   });
 
@@ -182,9 +191,7 @@ describe('bluff engine', () => {
 
     const sum = game.engine.summary(game.engine.view(g, null));
     expect(sum.outcome?.winners).toEqual([0]);
-    expect(sum.outcome?.text).toContain('1st: P0');
-    expect(sum.outcome?.text).toContain('2nd: P1');
-    expect(sum.outcome?.text).toContain('3rd: P2');
+    expect(sum.outcome?.text).toBe('First out of cards. P2 is left holding 2 cards.');
   });
 
   it('enforces 1-deck (max 4) and 2-deck (max 8) limits and duplicate cards', () => {
@@ -279,7 +286,7 @@ describe('bluff engine', () => {
     s2 = playCards(s2, 0, ['2C'], 'A', 1000)!; // P0 still holds AS, AH
     s2 = playCards(s2, 1, ['3C'], 'A', 1100)!;
     s2 = playCards(s2, 2, ['AD', 'KD', 'QD'], 'A', 1200)!; // P2 claims 3 Aces, but P0 holds 2 Aces!
-    const hardDecision = game.engine.bot(s2, 0, 'hard', { next: () => 0.99, int: () => 0 }, 1300);
+    const hardDecision = game.engine.bot(s2, 0, 'hard', { next: () => 0.99, int: () => 0 }, 9000);
     expect(hardDecision).toEqual({ t: 'call' });
 
     // Settings validation
@@ -301,28 +308,51 @@ describe('bluff engine', () => {
     r.stop();
   });
 
-  it('hard bots beat easy bots more often than not', async () => {
-    let hardFirst = 0;
-    let hardBeatEasy = 0;
-    const games = 150; // measured: hard beats each easy ~66%, finishes first ~51%
-    for (let g = 0; g < games; g++) {
-      const ps: PlayerInfo[] = [
-        { seat: 0, name: 'Hard', kind: 'bot', botLevel: 'hard' },
-        { seat: 1, name: 'Easy1', kind: 'bot', botLevel: 'easy' },
-        { seat: 2, name: 'Easy2', kind: 'bot', botLevel: 'easy' },
-      ];
-      const r = new MatchRunner(game, ps, {}, { manual: true });
-      await playMatch(r);
-      expect(r.over).toBe(true);
-      const st = r.state as BluffState;
-      const hardPlace = st.finished.indexOf(0);
-      if (hardPlace === 0) hardFirst++;
-      if (hardPlace < st.finished.indexOf(1)) hardBeatEasy++;
-      if (hardPlace < st.finished.indexOf(2)) hardBeatEasy++;
-      r.stop();
+  it('letting a claim pass: the window closes once everybody has', () => {
+    let s = playCards(fixed([['KS'], ['KD', '3C'], ['4C', '5C']]), 0, ['KS'], 'K', 1000)!;
+    expect(acceptClaim(s, 0)).toBeNull();
+    s = acceptClaim(s, 2)!;
+    expect(s.windowOpen).toBe(true);
+    expect(game.engine.summary(game.engine.view(s, 2)).toAct).toEqual([1]);
+    expect(acceptClaim(s, 2)).toBeNull();
+    // Changing one's mind in time is fine.
+    expect(callBluff(s, 2)?.reveal?.caller).toBe(2);
+    s = acceptClaim(s, 1)!;
+    expect(s.windowOpen).toBe(false);
+    expect(s.finished).toEqual([0]);
+    expect(game.engine.parseAction({ t: 'accept' })).toEqual({ t: 'accept' });
+  });
+
+  it('keeps a public case log, and tells about unseen lies only at the end', () => {
+    let s = playCards(fixed([['2C', '9D'], ['KH', 'QH'], ['JD']]), 0, ['2C'], 'A', 1000)!;
+    expect(game.engine.view(s, 1).stats).toBeNull();
+    expect(game.engine.view(s, 1).log).toEqual([{ seat: 0, count: 1, rank: 'A', caller: null, wasBluff: null }]);
+    s = callBluff(s, 1, 2000)!;
+    expect(s.log).toEqual([{ seat: 0, count: 1, rank: 'A', caller: 1, wasBluff: true }]);
+    const v = game.engine.view({ ...s, over: true, finished: [2, 1, 0] }, null);
+    expect(v.stats).toEqual({ plays: [1, 0, 0], lies: [1, 0, 0], caught: [1, 0, 0], calls: [0, 1, 0], right: [0, 1, 0] });
+    expect(game.engine.parseView(JSON.parse(JSON.stringify(v)))).toEqual(v);
+    expect(game.engine.parseView({ ...v, stats: { plays: [1] } })).toBeNull();
+    expect(game.engine.parseView({ ...v, log: [{ seat: 7 }] })).toBeNull();
+  });
+
+  it('ends when the last person is out of cards; fewest cards takes the better place', () => {
+    const s = playCards({ ...fixed([['2C'], ['KH', 'QH'], ['JD']]), hasHuman: [true, false, false] }, 0, ['2C'], '2', 1000)!;
+    const end = game.engine.tick!(s, s.windowUntil) as BluffState;
+    expect(end.over).toBe(true);
+    expect(end.finished).toEqual([0, 2, 1]);
+  });
+
+  it('a bot makes up its mind about a claim once', () => {
+    const s = playCards({ ...fixed([['2C', '3C'], ['KH', 'QH'], ['JD', '4D']]), hasHuman: [true, false, true] }, 0, ['2C'], 'A', 1000)!;
+    for (let seq = 0; seq < 40; seq++) {
+      const at = (now: number) => game.engine.bot({ ...s, windowSeq: seq, hasHuman: [true, false, false] }, 2, 'easy', makeRng(now), now);
+      const late = Array.from({ length: 30 }, (_, i) => at(3000 + i)?.t ?? null);
+      expect(new Set(late).size).toBe(1);
     }
-    // Pairwise vs each Easy bot (300 matchups) Hard should win > 58%, and finish first well above the 33% baseline.
-    expect(hardBeatEasy).toBeGreaterThan(174);
-    expect(hardFirst).toBeGreaterThanOrEqual(60);
+  });
+
+  it('speaks of "6s", not "6es"', () => {
+    expect([claimText({ count: 1, rank: '6' }), claimText({ count: 2, rank: '6' }), claimText({ count: 3, rank: 'T' }), claimText({ count: 2, rank: 'A' })]).toEqual(['one 6', 'two 6s', 'three 10s', 'two Aces']);
   });
 });

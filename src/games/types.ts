@@ -97,6 +97,11 @@ export interface UICtx<A, St> {
   localSeats: Seat[];
   /** Submit an action for the current viewer seat (shell routes it to the host / local engine). */
   act(a: A): void;
+  /**
+   * Submit for another seat of this device (ignored for any other seat), for hidden-info pass & play games where
+   * several people around one screen may react, e.g. call a bluff. Ends the `lingerMs` hold.
+   */
+  actAs(seat: Seat, a: A): void;
   /** Play a shared sound (see src/shell/sfx.ts). */
   sound(name: import('../shell/sfx').SfxName): void;
 }

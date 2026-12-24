@@ -125,6 +125,7 @@ export class MatchScreen {
       settings: game.settings.parse(opts.settings),
       localSeats: opts.localSeats,
       act: (a) => this.act(a),
+      actAs: (seat, a) => this.actAs(seat, a),
       sound: (n) => sfx.play(n),
     });
     opts.source.onChange = () => this.refresh();
@@ -144,6 +145,16 @@ export class MatchScreen {
     if (!sum.toAct.includes(this.perspective) || this.lingerTimer) return;
     this.prevCanAct = false; // a second action in the same turn restarts the turn limit, without a new banner
     this.opts.source.submit(this.perspective, a);
+  }
+
+  /** Somebody else around this device reacts, without the device being handed over first. */
+  private actAs(seat: Seat, a: unknown): void {
+    if (this.destroyed || !this.opts.localSeats.includes(seat) || !this.currentSummary().toAct.includes(seat)) return;
+    this.endLinger();
+    this.prevCanAct = false;
+    this.lingerDone = true;
+    this.opts.source.submit(seat, a);
+    this.lingerDone = false;
   }
 
   private currentSummary(): ViewSummary {

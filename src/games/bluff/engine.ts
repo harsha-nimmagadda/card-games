@@ -3,7 +3,7 @@
  * Players take turns placing 1–4 (or 1–8 with 2 decks) cards face down and claiming a rank.
  * Anyone else can call "Bluff!" during the challenge window until the next player acts or time runs out.
  */
-import { RANKS, cardLabel, isJoker, parseCards, removeCards, shuffledDeck, type Card } from '../../cards/deck';
+import { RANKS, isJoker, parseCards, removeCards, shuffledDeck, type Card } from '../../cards/deck';
 import { makeRng } from '../rng';
 import type { GameEngine, PlayerInfo, Seat, ViewSummary } from '../types';
 import { clampInt, isInt, isObj, pick } from '../util';
@@ -13,7 +13,7 @@ export interface BluffSettings {
   /** 'auto' = 1 deck for 3–4 players, 2 decks for 5–6 players. */
   decks: 'auto' | 1 | 2;
   /** Challenge window duration in seconds. */
-  challengeWindow: 5 | 6 | 8;
+  challengeWindow: 5 | 6 | 8 | 12;
 }
 
 export const DEFAULT_SETTINGS: BluffSettings = {
@@ -24,15 +24,38 @@ export const DEFAULT_SETTINGS: BluffSettings = {
 export function parseSettings(x: unknown): BluffSettings {
   const o = isObj(x) ? x : {};
   const decks: 'auto' | 1 | 2 = o.decks === 1 || o.decks === 2 ? o.decks : 'auto';
-  const cw = o.challengeWindow === 5 || o.challengeWindow === 6 || o.challengeWindow === 8
-    ? o.challengeWindow
-    : clampInt(o.challengeWindow, 5, 8, 6) === 5
-      ? 5
-      : clampInt(o.challengeWindow, 5, 8, 6) === 8
-        ? 8
-        : 6;
+  const n = clampInt(o.challengeWindow, 5, 12, 6);
+  const cw = n <= 5 ? 5 : n < 8 ? 6 : n < 12 ? 8 : 12;
   return { decks, challengeWindow: cw };
 }
+
+/** The revealed cards lie open this long before the next round starts. */
+export const REVEAL_MS = 2900;
+export const REVEAL_CARD_MS = 260;
+
+/** Facts for the results screen, one number per seat. */
+export interface BluffStats {
+  /** Plays, and how many of them were not what was said. */
+  plays: number[];
+  lies: number[];
+  /** Lies that were caught. */
+  caught: number[];
+  /** Calls made, and how many of them were right. */
+  calls: number[];
+  right: number[];
+}
+
+/** One line of the case log: what everybody at the table has seen. */
+export interface BluffClaim {
+  seat: Seat;
+  count: number;
+  rank: string;
+  /** null = nobody called it. */
+  caller: Seat | null;
+  wasBluff: boolean | null;
+}
+/** The log only goes back this far. */
+export const LOG_MAX = 8;
 
 export interface BluffPlay {
   seat: Seat;
@@ -89,6 +112,12 @@ export interface BluffState {
   windowStart: number;
   windowUntil: number;
   windowSeq: number;
+  /** After a call: everybody looks at the cards until then. 0 = no pause. */
+  restUntil: number;
+  /** Seats that let the open claim pass. */
+  accepted: Seat[];
+  stats: BluffStats;
+  log: BluffClaim[];
   finished: Seat[];
   /** Per-seat memory of cards that seat itself played into the current pile (disjoint from its hand). */
   ownPileCards: Card[][];
@@ -103,7 +132,9 @@ export interface BluffState {
 export type BluffAction =
   | { t: 'play'; cards: Card[]; rank?: string }
   | { t: 'pass' }
-  | { t: 'call' };
+  | { t: 'call' }
+  /** Let the open claim pass. */
+  | { t: 'accept' };
 
 export interface BluffView {
   names: string[];
@@ -118,6 +149,8 @@ export interface BluffView {
   window: {
     open: boolean;
     callers: Seat[];
+    /** Of those, who let the claim pass. */
+    accepted: Seat[];
     limitMs: number;
     seq: number;
   };
@@ -127,6 +160,11 @@ export interface BluffView {
   moves: number;
   lastEvent: BluffEvent | null;
   over: boolean;
+  /** The revealed cards are being looked at: nobody can act. */
+  resting: boolean;
+  log: BluffClaim[];
+  /** Only once the match is over. */
+  stats: BluffStats | null;
 }
 
 export const isRank = (x: unknown): x is string => typeof x === 'string' && x.length === 1 && RANKS.includes(x);
@@ -136,7 +174,7 @@ const RANK_WORD: Record<string, string> = {
 };
 
 export function rankWord(rank: string, count = 1): string {
-  const w = RANK_WORD[rank] ?? cardLabel(rank + 'S').slice(0, -1);
+  const w = RANK_WORD[rank] ?? rank;
   if (count === 1) return w;
   return `${w}s`;
 }
@@ -147,6 +185,9 @@ export function ordinal(place: number): string {
   if (place === 3) return '3rd';
   return `${place}th`;
 }
+
+const zeros = (n: number): number[] => Array.from({ length: n }, () => 0);
+const plus = (xs: number[], seat: Seat, by = 1): number[] => xs.map((x, i) => (i === seat ? x + by : x));
 
 function nextActiveSeat(n: number, finished: readonly Seat[], hands: readonly Card[][], after: Seat, requireCards = true): Seat {
   for (let offset = 1; offset <= n; offset++) {
@@ -223,6 +264,10 @@ export function init(players: PlayerInfo[], st: BluffSettings, seed: number, _no
     windowStart: 0,
     windowUntil: 0,
     windowSeq: 0,
+    restUntil: 0,
+    accepted: [],
+    stats: { plays: zeros(n), lies: zeros(n), caught: zeros(n), calls: zeros(n), right: zeros(n) },
+    log: [],
     finished: [],
     ownPileCards: Array.from({ length: n }, () => []),
     publicKnown: Array.from({ length: n }, () => ({ cards: [], playedSince: 0 })),
@@ -234,7 +279,7 @@ export function init(players: PlayerInfo[], st: BluffSettings, seed: number, _no
 }
 
 export function playCards(s: BluffState, seat: Seat, cards: Card[], rank: string | undefined, now: number): BluffState | null {
-  if (s.over || seat !== s.turn || s.finished.includes(seat)) return null;
+  if (s.over || s.restUntil > 0 || seat !== s.turn || s.finished.includes(seat)) return null;
   if (cards.length < 1 || cards.length > s.maxPlay || cards.some(isJoker)) return null;
 
   const declared = s.declaredRank === null ? rank : s.declaredRank;
@@ -250,7 +295,7 @@ export function playCards(s: BluffState, seat: Seat, cards: Card[], rank: string
     const res = settleFinish(s.hands, finished, s.lastPlay.seat);
     finished = res.finished;
     if (res.over) {
-      // Edge case: previous player was 2nd-to-last and won, making `seat` the last player — cannot happen before `seat` acts since `seat` is only 1 remaining? Wait: if 2 active players were left, `lastPlay.seat` + `seat`, `seat` acting settles `lastPlay.seat` finishing and `seat` loses before `seat`'s play!
+      // Only two were left and the other one's last cards stood: `seat` is last, and its own play does not count any more.
       return {
         ...s,
         finished,
@@ -293,16 +338,19 @@ export function playCards(s: BluffState, seat: Seat, cards: Card[], rank: string
     windowStart: now,
     windowUntil: now + s.windowMs,
     windowSeq: s.windowSeq + 1,
+    accepted: [],
     finished,
     ownPileCards,
     publicKnown,
+    stats: { ...s.stats, plays: plus(s.stats.plays, seat), lies: plus(s.stats.lies, seat, cards.some((c) => c[0] !== declared) ? 1 : 0) },
+    log: [...s.log, { seat, count: cards.length, rank: declared, caller: null, wasBluff: null }].slice(-LOG_MAX),
     lastEvent: { t: 'play', seat },
     moves: s.moves + 1,
   };
 }
 
 export function passTurn(s: BluffState, seat: Seat): BluffState | null {
-  if (s.over || seat !== s.turn || s.finished.includes(seat)) return null;
+  if (s.over || s.restUntil > 0 || seat !== s.turn || s.finished.includes(seat)) return null;
   if (s.declaredRank === null || !s.lastPlay) return null; // cannot pass when starting a round
 
   const n = s.names.length;
@@ -363,7 +411,7 @@ export function passTurn(s: BluffState, seat: Seat): BluffState | null {
   };
 }
 
-export function callBluff(s: BluffState, caller: Seat): BluffState | null {
+export function callBluff(s: BluffState, caller: Seat, now = 0): BluffState | null {
   if (s.over || !s.windowOpen || !s.lastPlay) return null;
   if (s.finished.includes(caller) || caller === s.lastPlay.seat) return null;
 
@@ -418,31 +466,46 @@ export function callBluff(s: BluffState, caller: Seat): BluffState | null {
     finished,
     ownPileCards: Array.from({ length: n }, () => []),
     publicKnown,
+    restUntil: over ? 0 : now + REVEAL_MS + REVEAL_CARD_MS * revealed.length,
+    stats: {
+      ...s.stats,
+      caught: plus(s.stats.caught, accused, wasBluff ? 1 : 0),
+      calls: plus(s.stats.calls, caller),
+      right: plus(s.stats.right, caller, wasBluff ? 1 : 0),
+    },
+    log: [...s.log.slice(0, -1), { seat: accused, count: revealed.length, rank, caller, wasBluff }],
     lastEvent: { t: 'call', seat: caller, took: pileSize, finishedSeat: res.finishedSeat },
     moves: s.moves + 1,
     over,
   };
 }
 
-export function tick(s: BluffState, now: number): BluffState | null {
-  if (s.over || !s.windowOpen || now < s.windowUntil || !s.lastPlay) return null;
-  const res = settleFinish(s.hands, s.finished.slice(), s.lastPlay.seat);
-  const finished = res.finished;
-  const over = res.over;
-  const n = s.names.length;
-  const turn = over || !finished.includes(s.turn)
-    ? s.turn
-    : nextActiveSeat(n, finished, s.hands, s.turn, true);
+/** The claim stands: whoever made it may be out of cards, and the next player goes on. */
+function closeWindow(s: BluffState): BluffState | null {
+  if (s.over || !s.windowOpen || !s.lastPlay) return null;
+  const { finished, finishedSeat, over } = settleFinish(s.hands, s.finished.slice(), s.lastPlay.seat);
+  const turn = over || !finished.includes(s.turn) ? s.turn : nextActiveSeat(s.names.length, finished, s.hands, s.turn, true);
+  return { ...s, turn, windowOpen: false, finished, lastEvent: { t: 'timeout', seat: s.lastPlay.seat, finishedSeat }, moves: s.moves + 1, over };
+}
 
-  return {
-    ...s,
-    turn,
-    windowOpen: false,
-    finished,
-    lastEvent: { t: 'timeout', seat: s.lastPlay.seat, finishedSeat: res.finishedSeat },
-    moves: s.moves + 1,
-    over,
-  };
+/** `seat` lets the claim pass. Once everybody who could call has done so, it stands at once. */
+export function acceptClaim(s: BluffState, seat: Seat): BluffState | null {
+  const callers = eligibleCallers(s);
+  if (!callers.includes(seat) || s.accepted.includes(seat)) return null;
+  const accepted = [...s.accepted, seat];
+  return callers.every((c) => accepted.includes(c)) ? closeWindow(s) : { ...s, accepted, moves: s.moves + 1 };
+}
+
+export function tick(s: BluffState, now: number): BluffState | null {
+  if (s.restUntil > 0) return now < s.restUntil ? null : { ...s, restUntil: 0, moves: s.moves + 1 };
+  return now < s.windowUntil ? null : closeWindow(s);
+}
+
+/** Once every person is out of cards, nobody has to watch the bots play for the last places: fewest cards goes first. */
+export function stopWithoutPeople(s: BluffState | null): BluffState | null {
+  if (!s || s.over || !s.hasHuman.some((h, i) => h && s.finished.includes(i)) || s.hasHuman.some((h, i) => h && !s.finished.includes(i))) return s;
+  const rest = activeSeats(s.names.length, s.finished).sort((a, b) => s.hands[a]!.length - s.hands[b]!.length);
+  return { ...s, finished: [...s.finished, ...rest], windowOpen: false, restUntil: 0, over: true };
 }
 
 export function view(s: BluffState, seat: Seat | null): BluffView {
@@ -459,6 +522,7 @@ export function view(s: BluffState, seat: Seat | null): BluffView {
     window: {
       open: s.windowOpen,
       callers: eligibleCallers(s),
+      accepted: s.windowOpen ? s.accepted : [],
       limitMs: s.windowMs,
       seq: s.windowSeq,
     },
@@ -468,6 +532,9 @@ export function view(s: BluffState, seat: Seat | null): BluffView {
     moves: s.moves,
     lastEvent: s.lastEvent ? { ...s.lastEvent } : null,
     over: s.over,
+    resting: s.restUntil > 0,
+    log: s.log,
+    stats: s.over ? s.stats : null,
   };
 }
 
@@ -507,12 +574,24 @@ export function parseView(x: unknown): BluffView | null {
   if (!isObj(win) || typeof win.open !== 'boolean' || !isInt(win.limitMs, 1000, 30000) || !isInt(win.seq, 0, 1e6)) return null;
   if (!Array.isArray(win.callers) || win.callers.length > n || !win.callers.every((c) => isInt(c, 0, n - 1)) || new Set(win.callers).size !== win.callers.length) return null;
 
+  if (!Array.isArray(win.accepted) || win.accepted.length > n || !win.accepted.every((c) => isInt(c, 0, n - 1))) return null;
+
   if (lastEvent !== null) {
     if (!isObj(lastEvent)) return null;
     const okT = pick(lastEvent.t, ['play', 'pass', 'call', 'discard', 'timeout'] as const, 'play');
     if (okT !== lastEvent.t || !isInt(lastEvent.seat, 0, n - 1)) return null;
     if (lastEvent.took !== undefined && !isInt(lastEvent.took, 0, 104)) return null;
     if (lastEvent.finishedSeat !== undefined && !isInt(lastEvent.finishedSeat, 0, n - 1)) return null;
+  }
+
+  if (typeof x.resting !== 'boolean') return null;
+  const seatOk = (p: unknown) => isInt(p, 0, n - 1);
+  if (!Array.isArray(x.log) || x.log.length > LOG_MAX) return null;
+  if (!x.log.every((c) => isObj(c) && seatOk(c.seat) && isInt(c.count, 1, 8) && isRank(c.rank) && (c.caller === null ? c.wasBluff === null : seatOk(c.caller) && typeof c.wasBluff === 'boolean'))) return null;
+  const st = x.stats;
+  if (st !== null) {
+    if (!isObj(st)) return null;
+    if (![st.plays, st.lies, st.caught, st.calls, st.right].every((a) => Array.isArray(a) && a.length === n && a.every((k) => isInt(k, 0, 1e6)))) return null;
   }
 
   return x as unknown as BluffView;
@@ -526,49 +605,48 @@ export function summary(v: BluffView): ViewSummary {
   });
 
   let toAct: Seat[] = [];
-  if (!v.over) {
+  if (!v.over && !v.resting) {
     if (v.window.open) {
-      const rest = v.window.callers.filter((c) => c !== v.turn);
+      const rest = v.window.callers.filter((c) => c !== v.turn && !v.window.accepted.includes(c));
       toAct = !v.finished.includes(v.turn) ? [v.turn, ...rest] : rest;
     } else {
       toAct = [v.turn];
     }
   }
 
-  let status: string | undefined;
-  const who = (s: Seat) => v.names[s] ?? `P${s + 1}`;
-  if (v.over) {
-    status = v.finished.map((s, idx) => `${ordinal(idx + 1)}: ${who(s)}`).join(' · ');
-  } else if (v.reveal) {
-    const r = v.reveal;
-    const verdict = r.wasBluff ? 'Bluff!' : 'Truth!';
-    const fin = v.lastEvent?.finishedSeat !== undefined ? ` · ${who(v.lastEvent.finishedSeat)} finished!` : '';
-    status = `${verdict} ${who(r.loser)} took ${r.pileSize} cards · ${who(v.turn)} starts${fin}`;
-  } else if (v.lastEvent?.t === 'discard') {
-    status = `All passed · pile discarded · ${who(v.turn)} starts`;
-  } else if (v.lastPlay) {
-    const lp = v.lastPlay;
-    const claim = `${lp.count} ${rankWord(lp.rank, lp.count)}`;
-    if (v.lastEvent?.t === 'pass') {
-      status = `${who(v.lastEvent.seat)} passed · ${who(v.turn)}'s turn (${rankWord(lp.rank, 2)})`;
-    } else {
-      status = `${who(lp.seat)} claimed ${claim} · ${who(v.turn)}'s turn`;
-    }
-  } else {
-    status = `${who(v.turn)} starts a new round`;
-  }
+  const who = (s: Seat) => v.names[s] ?? `Player ${s + 1}`;
+  const out = v.lastEvent?.finishedSeat;
+  const gone = out !== undefined ? `${who(out)} is out of cards. ` : '';
+  let status: string;
+  if (v.over) status = 'Case closed';
+  else if (v.reveal) status = v.resting ? `${who(v.reveal.caller)} calls the bluff` : `${gone}${who(v.turn)} starts`;
+  else if (v.lastEvent?.t === 'discard') status = `${who(v.turn)} starts again`;
+  else if (v.lastEvent?.t === 'pass') status = `${gone}${who(v.lastEvent.seat)} passes`;
+  else if (v.lastPlay) status = v.window.open ? `${who(v.lastPlay.seat)} says: ${claimText(v.lastPlay)}` : `${gone}Nobody doubts it`;
+  else status = `${gone}${who(v.turn)} starts`;
 
-  // Everyone may call while the window is open, but only one seat has the turn.
-  if (!v.over) return { toAct, scores, status, outcome: null, turnSeat: v.turn, lingerMs: v.reveal ? 2600 : undefined };
-  const winners = v.finished.length > 0 ? [v.finished[0]!] : [];
-  const orderText = v.finished.map((s, idx) => `${ordinal(idx + 1)}: ${who(s)}`).join(' · ');
+  // Everyone may call while the window is open, but only one seat has the turn. On a shared device the screen stays
+  // for as long as somebody may call, so that everybody there gets the chance.
+  if (!v.over) return { toAct, scores, status, outcome: null, turnSeat: v.turn, lingerMs: v.window.open ? v.window.limitMs + 400 : undefined };
+  const last = v.finished[v.finished.length - 1];
   return {
     toAct: [],
     scores,
     status,
-    outcome: { winners, text: orderText },
+    outcome: { winners: v.finished.slice(0, 1), text: last === undefined ? undefined : `First out of cards. ${who(last)} is left holding ${handSize(v, last)}.` },
+    lingerMs: v.reveal ? REVEAL_MS + REVEAL_CARD_MS * v.reveal.cards.length : undefined,
   };
 }
+
+const handSize = (v: BluffView, s: Seat): string => {
+  const h = v.hands[s]!;
+  const n = typeof h === 'number' ? h : h.length;
+  return n === 1 ? '1 card' : `${n} cards`;
+};
+
+export const COUNT_WORD = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'];
+/** "two Kings", "three 6s": counts in words, or "3 6s" would be hard to read. */
+export const claimText = (c: { count: number; rank: string }): string => `${COUNT_WORD[c.count] ?? c.count} ${rankWord(c.rank, c.count)}`;
 
 export const engine: GameEngine<BluffState, BluffAction, BluffView, BluffSettings> = {
   init,
@@ -576,6 +654,7 @@ export const engine: GameEngine<BluffState, BluffAction, BluffView, BluffSetting
     if (!isObj(x)) return null;
     if (x.t === 'pass') return { t: 'pass' };
     if (x.t === 'call') return { t: 'call' };
+    if (x.t === 'accept') return { t: 'accept' };
     if (x.t === 'play') {
       const cards = parseCards(x.cards, 8);
       if (!cards || cards.length < 1 || cards.some(isJoker)) return null;
@@ -588,12 +667,13 @@ export const engine: GameEngine<BluffState, BluffAction, BluffView, BluffSetting
     return null;
   },
   apply(s, seat, a, now) {
-    if (a.t === 'play') return playCards(s, seat, a.cards, a.rank, now);
-    if (a.t === 'pass') return passTurn(s, seat);
-    if (a.t === 'call') return callBluff(s, seat);
+    if (a.t === 'play') return stopWithoutPeople(playCards(s, seat, a.cards, a.rank, now));
+    if (a.t === 'pass') return stopWithoutPeople(passTurn(s, seat));
+    if (a.t === 'call') return stopWithoutPeople(callBluff(s, seat, now));
+    if (a.t === 'accept') return stopWithoutPeople(acceptClaim(s, seat));
     return null;
   },
-  tick,
+  tick: (s, now) => stopWithoutPeople(tick(s, now)),
   view,
   parseView,
   summary,

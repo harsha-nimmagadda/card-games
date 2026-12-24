@@ -1,22 +1,21 @@
 /**
- * Bluff bots (easy / normal / hard).
- * Strictly uses only information `seat` can legitimately observe: its own hand, public pile count,
- * public lastPlay, public finished list, public cards `seat` played into the pile, and revealed cards.
+ * Bluff bots. They only use what `seat` may know: its own hand, the cards it put on the pile itself, hand sizes, the
+ * claims, and cards everybody saw when a claim was called.
+ *
+ * Each bot makes up its mind about a claim once (the decision comes from the claim's number, not from fresh dice), however
+ * often the runner asks. Normal goes by its own hand; Hard weighs how likely a lie is against what the pile would cost.
  */
 import type { Card } from '../../cards/deck';
+import { makeRng } from '../rng';
 import type { BotLevel, Rng, Seat } from '../types';
 import type { BluffAction, BluffState } from './engine';
 
 function groupByRank(hand: readonly Card[]): Map<string, Card[]> {
   const map = new Map<string, Card[]>();
   for (const c of hand) {
-    const r = c[0]!;
-    let arr = map.get(r);
-    if (!arr) {
-      arr = [];
-      map.set(r, arr);
-    }
-    arr.push(c);
+    const arr = map.get(c[0]!);
+    if (arr) arr.push(c);
+    else map.set(c[0]!, [c]);
   }
   return map;
 }
@@ -44,190 +43,220 @@ function guaranteedAccountedFor(s: BluffState, seat: Seat, rank: string, accused
 function humanCouldCall(s: BluffState): boolean {
   if (!s.windowOpen || !s.lastPlay) return false;
   for (let i = 0; i < s.names.length; i++) {
-    if (s.hasHuman[i] && i !== s.lastPlay.seat && !s.finished.includes(i)) return true;
+    if (s.hasHuman[i] && i !== s.lastPlay.seat && !s.finished.includes(i) && !s.accepted.includes(i)) return true;
   }
   return false;
+}
+
+/** Hard's settings, measured against tables of Normals. */
+const B = {
+  /** How often openers lie, and others with claims of 1, 2, 3 and more cards. */
+  openLie: 0.12,
+  lie: [0.45, 0.3, 0.25, 0.2],
+  /** How often one opponent doubts such a claim. */
+  doubt: [0.06, 0.09, 0.17, 0.22],
+  /** The race to an empty hand: worth of the lead in cards, softness and steepness. */
+  tempo: 1.5,
+  soft: 2,
+  power: 1.6,
+  /** A card from the pile hurts a little less than one in hand: it often makes pairs. */
+  weight: 0.75,
+  /** Each different rank in hand costs this much on top. */
+  kinds: 0.35,
+  shy: 0.004,
+  noise: 0.006,
+};
+
+/** What a bot can tell about the open claim. */
+interface Claim {
+  seat: Seat;
+  count: number;
+  rank: string;
+  /** Cards the claimant has left. */
+  left: number;
+  opened: boolean;
+}
+
+/** Chance that a hand of `size` out of `pool` unseen cards holds exactly k of the `copies` that are out there. */
+function chance(k: number, size: number, pool: number, copies: number): number {
+  if (k > copies || k > size || size - k > pool - copies) return 0;
+  let p = 1;
+  // C(copies,k) * C(pool-copies,size-k) / C(pool,size), multiplied out in a safe order
+  for (let i = 0; i < k; i++) p *= ((copies - i) * (size - i)) / ((i + 1) * (pool - i));
+  for (let i = 0; i < copies - k; i++) p *= Math.max(0, pool - size - i) / (pool - k - i);
+  return Math.min(1, p);
+}
+
+/** Chance that the claim is a lie. `free`: copies of the rank not accounted for elsewhere. */
+function lieChance(c: Claim, free: number, pool: number): number {
+  if (c.count > free) return 1;
+  const size = Math.min(pool, c.left + c.count);
+  let has = 0;
+  for (let k = c.count; k <= Math.min(free, size); k++) has += chance(k, size, pool, free);
+  // Openers pick their own rank, so they seldom need to lie. Others lie when they have nothing, or slip one in.
+  const lie = c.opened ? B.openLie * (c.count > 2 ? 1.6 : 1) : B.lie[Math.min(c.count, 4) - 1]! * (1 - 0.6 * has);
+  return lie / (lie + (c.opened ? Math.max(has, 0.45) : has));
+}
+
+/** How good the table looks for `me`: my share of the race to an empty hand. */
+function race(sizes: readonly number[], active: readonly Seat[], me: Seat, starter: Seat): number {
+  let mine = 0;
+  let sum = 0;
+  for (const s of active) {
+    const h = Math.max(0, sizes[s]! - (s === starter ? B.tempo : 0));
+    const w = 1 / Math.pow(h + B.soft, B.power);
+    sum += w;
+    if (s === me) mine = w;
+  }
+  return sum > 0 ? mine / sum : 0;
+}
+
+const active = (s: BluffState): Seat[] => s.names.map((_, i) => i).filter((i) => !s.finished.includes(i));
+
+function hardCall(s: BluffState, seat: Seat, rng: Rng): boolean {
+  const lp = s.lastPlay!;
+  const sizes = s.hands.map((h) => h.length);
+  const c: Claim = { seat: lp.seat, count: lp.cards.length, rank: lp.rank, left: sizes[lp.seat]!, opened: s.pile.length === lp.cards.length };
+  const free = 4 * s.decks - guaranteedAccountedFor(s, seat, c.rank, c.seat);
+  const pool = 52 * s.decks - sizes[seat]! - s.ownPileCards[seat]!.length;
+  const lie = lieChance(c, free, pool);
+  if (lie >= 1) return true;
+  const seats = active(s);
+  const P = s.pile.length;
+  const take = (who: Seat) => sizes.map((n, i) => (i === who ? n + P * B.weight : n));
+  const good = race(take(c.seat), seats, seat, seat);
+  const bad = c.left === 0 ? 0 : race(take(seat), seats, seat, c.seat);
+  // Unless somebody else calls, a player without cards has won.
+  const stay = c.left === 0 ? (seats.length > 2 ? 0.05 : 0) : race(sizes, seats, seat, -1);
+  return lie * good + (1 - lie) * bad > stay + (rng.next() - 0.5) * 0.02 + B.shy;
 }
 
 function decideCall(s: BluffState, seat: Seat, level: BotLevel, rng: Rng): boolean {
   const lp = s.lastPlay;
   if (!lp || !s.windowOpen || lp.seat === seat || s.finished.includes(seat)) return false;
-
-  if (level === 'easy') {
-    return rng.next() < 0.15;
-  }
-
-  const hand = s.hands[seat]!;
-  const totalOfRank = 4 * s.decks;
-  const myOfRank = hand.filter((c) => c[0] === lp.rank).length;
-  const accusedRemaining = s.hands[lp.seat]!.length;
-  const claimCount = lp.cards.length;
-
-  if (level === 'normal') {
-    // Provably impossible from own hand alone.
-    if (claimCount > totalOfRank - myOfRank) return true;
-    // Accused emptied their hand — stop them from winning immediately!
-    if (accusedRemaining === 0) return rng.next() < 0.9;
-    // Very unlikely given own hand (e.g. holds 3 of that rank and accused claims 2).
-    const maxRem = totalOfRank - myOfRank;
-    if (claimCount === maxRem && claimCount >= 2) return rng.next() < 0.65;
-    if (myOfRank >= 3 * s.decks && claimCount >= 2) return rng.next() < 0.75;
-    if (accusedRemaining <= 2) return rng.next() < (s.pile.length <= 6 ? 0.55 : 0.4);
-    if (claimCount >= 3 && s.pile.length <= 8) return rng.next() < 0.25;
-    return false;
-  }
-
-  // Hard bot: track known cards (own hand, own pile cards, revealed pickups).
-  const accounted = guaranteedAccountedFor(s, seat, lp.rank, lp.seat);
-  const maxPossible = Math.max(0, totalOfRank - accounted);
-  if (claimCount > maxPossible) return true; // Provably impossible!
-
-  // Accused emptied their hand:
-  // If they started the round with their final cards, they had no reason to bluff their own rank.
-  // If they followed an existing rank to go out, call to prevent them stealing the win!
-  if (accusedRemaining === 0) {
-    const startedRoundWithLastPlay = s.pile.length === claimCount;
-    return !startedRoundWithLastPlay;
-  }
-
-  // Compute probability that `accused` actually held at least `claimCount` copies of `lp.rank`
-  // in their hand of size `(accusedRemaining + claimCount)` drawn from `unknownPool`.
-  const totalDeck = 52 * s.decks;
-  const knownCardsCount = hand.length + s.ownPileCards[seat]!.length + s.discarded;
-  const unknownPool = Math.max(claimCount, totalDeck - knownCardsCount);
-  const accusedHandBefore = accusedRemaining + claimCount;
-  const isFollow = s.pile.length > claimCount;
-
-  // P(0 copies in accused's hand) = C(unknownPool - maxPossible, accusedHandBefore) / C(unknownPool, accusedHandBefore)
-  // More directly: approximate P(accused had >= claimCount copies) via hypergeometric bound.
-  let pHadEnough = 1;
-  if (maxPossible < claimCount) {
-    pHadEnough = 0;
-  } else if (claimCount === 1) {
-    let pZero = 1;
-    for (let i = 0; i < accusedHandBefore; i++) {
-      pZero *= Math.max(0, unknownPool - maxPossible - i) / Math.max(1, unknownPool - i);
-    }
-    pHadEnough = 1 - pZero;
-  } else {
-    // Expected ratio for multi-card claims
-    for (let i = 0; i < claimCount; i++) {
-      pHadEnough *= Math.max(0, maxPossible - i) / Math.max(1, unknownPool - i);
-    }
-    pHadEnough = Math.min(1, pHadEnough * Math.max(1, (accusedHandBefore * (accusedHandBefore - 1)) / 2));
-  }
-
-  // Players about to go out (1–2 cards left): call suspicious claims.
-  if (accusedRemaining <= 2) {
-    if (claimCount >= 2 && maxPossible <= claimCount) return true;
-    if (pHadEnough < 0.35 && s.pile.length <= 10) return true;
-    if (isFollow && s.pile.length <= 6) return rng.next() < 0.65;
-    return false;
-  }
-
-  // Follow plays are much more likely to be bluffs when few copies remain or accused has fewer cards.
-  if (isFollow && maxPossible <= 1 && pHadEnough < 0.55 && s.pile.length <= 9) {
-    return rng.next() < 0.8;
-  }
-  if (isFollow && maxPossible <= 2 && pHadEnough < 0.4 && s.pile.length <= 8) {
-    return rng.next() < 0.65;
-  }
-  if (claimCount >= 3 && maxPossible === claimCount && s.pile.length <= 9) {
-    return rng.next() < 0.7;
-  }
-  if (pHadEnough < 0.2 && s.pile.length <= 8) return rng.next() < 0.7;
-  return false;
+  if (level === 'easy') return rng.next() < 0.12;
+  if (level === 'hard') return hardCall(s, seat, rng);
+  const mine = s.hands[seat]!.filter((c) => c[0] === lp.rank).length;
+  const others = 4 * s.decks - mine;
+  const count = lp.cards.length;
+  if (count > others) return true;
+  if (s.hands[lp.seat]!.length === 0) return rng.next() < 0.8;
+  if (count >= 2 && count === others) return rng.next() < 0.65;
+  if (count >= 2 && mine >= 3 * s.decks) return rng.next() < 0.6;
+  return rng.next() < (count >= 3 ? 0.14 : 0.03);
 }
 
-export function botMove(s: BluffState, seat: Seat, level: BotLevel, rng: Rng, now: number): BluffAction | null {
-  if (s.over || s.finished.includes(seat)) return null;
+/** How likely somebody calls a claim of `count` cards of `rank` by `seat`, who would keep `left`. */
+function callChance(s: BluffState, seat: Seat, rank: string, count: number, left: number): number {
+  const total = 4 * s.decks;
+  const mine = s.hands[seat]!.filter((c) => c[0] === rank).length;
+  const sizes = s.hands.map((h) => h.length);
+  const free = Math.max(0, total - mine - s.ownPileCards[seat]!.filter((c) => c[0] === rank).length);
+  const pool = 52 * s.decks - sizes[seat]! - s.ownPileCards[seat]!.length;
+  const pile = s.pile.length + count;
+  let quiet = 1;
+  for (const o of active(s)) {
+    if (o === seat) continue;
+    // They know better if they hold too many of that rank themselves.
+    let sure = 0;
+    for (let k = Math.max(0, total - count + 1); k <= free; k++) sure += chance(k, Math.min(pool, sizes[o]!), pool, free);
+    let doubt = left === 0 ? 0.75 : (B.doubt[Math.min(count, 4) - 1]! + (left <= 2 ? 0.15 : 0)) * Math.min(1.5, 7 / (pile + 2));
+    if (s.declaredRank === null) doubt *= 0.6;
+    quiet *= 1 - Math.min(1, sure + (1 - sure) * Math.min(0.9, doubt));
+  }
+  return 1 - quiet;
+}
 
-  // 1. Evaluate calling Bluff first if challenge window is open.
-  if (s.windowOpen && s.lastPlay && s.lastPlay.seat !== seat) {
-    if (decideCall(s, seat, level, rng)) return { t: 'call' };
-    // Not my turn to play/pass: nothing else to do.
-    if (seat !== s.turn) return null;
-    // My turn, and a human caller could still call Bluff: give the human a fair reaction window!
-    if (humanCouldCall(s)) {
-      const accusedEmpty = s.hands[s.lastPlay.seat]!.length === 0;
-      const graceMs = accusedEmpty ? s.windowMs : Math.min(2600, s.windowMs * 0.45);
-      if (now - s.windowStart < graceMs) return null;
+function hardPlay(s: BluffState, seat: Seat, rng: Rng): BluffAction {
+  const hand = s.hands[seat]!;
+  const groups = groupByRank(hand);
+  const seats = active(s);
+  const sizes = s.hands.map((h) => h.length);
+  const P = s.pile.length;
+  const others = seats.filter((o) => o !== seat);
+  /** Hands with many different ranks are harder to get rid of. */
+  const cost = (cards: readonly Card[]) => {
+    const g = groupByRank(hand.filter((c) => !cards.includes(c)));
+    let n = 0;
+    for (const [r, cs] of g) n += cs.length + B.kinds * (r === s.declaredRank ? 0.5 : 1);
+    return n;
+  };
+  const at = (mine: number, plus: Seat, add: number, starter: Seat) => race(sizes.map((n, i) => (i === seat ? mine : n) + (i === plus ? add * B.weight : 0)), seats, seat, starter);
+  const value = (cards: Card[], rank: string): number => {
+    const left = hand.length - cards.length;
+    const lie = cards.some((c) => c[0] !== rank);
+    const call = callChance(s, seat, rank, cards.length, left);
+    const mine = cost(cards);
+    const free = left === 0 ? 1 : at(mine, -1, 0, -1);
+    let called = 0;
+    for (const o of others) called += (lie ? at(cost([]), seat, P, o) : left === 0 ? 1 : at(mine, o, P + cards.length, seat)) / others.length;
+    return call * called + (1 - call) * free;
+  };
+  const tries: { cards: Card[]; rank: string }[] = [];
+  const ranks = s.declaredRank !== null ? [s.declaredRank] : [...groups.keys()];
+  for (const rank of ranks) {
+    const real = (groups.get(rank) ?? []).slice(0, s.maxPlay);
+    // Loose cards go first: the smallest groups of other ranks.
+    const junk = [...groups.entries()].filter(([r]) => r !== rank).sort((a, b) => a[1].length - b[1].length).flatMap(([, cs]) => cs);
+    for (let j = 0; j <= Math.min(junk.length, s.maxPlay - real.length, 3); j++) if (real.length + j > 0) tries.push({ cards: [...real, ...junk.slice(0, j)], rank });
+  }
+  let best: BluffAction = { t: 'pass' };
+  let bestV = s.declaredRank === null ? -1 : at(cost([]), -1, 0, s.passed.length === others.length - 1 ? s.lastPlay!.seat : -1);
+  for (const t of tries) {
+    const v = value(t.cards, t.rank) + (rng.next() - 0.5) * B.noise;
+    if (v > bestV) {
+      bestV = v;
+      best = { t: 'play', cards: t.cards, rank: t.rank };
     }
+  }
+  return best;
+}
+
+
+export function botMove(s: BluffState, seat: Seat, level: BotLevel, rng: Rng, now: number): BluffAction | null {
+  if (s.over || s.restUntil > 0 || s.finished.includes(seat)) return null;
+
+  if (s.windowOpen && s.lastPlay && s.lastPlay.seat !== seat) {
+    // One decision per claim and seat, with a short think that differs from claim to claim.
+    const mind = makeRng((s.rng ^ Math.imul(s.windowSeq, 0x9e3779b1) ^ Math.imul(seat + 1, 0x85ebca6b)) >>> 0);
+    const live = s.hasHuman.some(Boolean);
+    const age = now - s.windowStart;
+    const think = live ? 700 + mind.next() * 800 : 0;
+    if (decideCall(s, seat, level, mind)) return age >= think ? { t: 'call' } : null;
+    if (seat !== s.turn) return null;
+    // The next play closes the claim: first let everybody else speak up, and people longest of all.
+    const wait = !live ? 0 : !humanCouldCall(s) ? 1600 : s.hands[s.lastPlay.seat]!.length === 0 ? s.windowMs : Math.max(2600, s.windowMs * 0.5);
+    if (age < wait) return null;
   }
 
   if (seat !== s.turn) return null;
   const hand = s.hands[seat]!;
   if (hand.length === 0) return null;
+  if (level === 'hard') return hardPlay(s, seat, rng);
 
   const groups = groupByRank(hand);
-  const pickRandom = <T>(xs: readonly T[]): T => xs[rng.int(xs.length)]!;
-
-  // 2. Starting a new round (`declaredRank === null`).
+  const some = <T>(xs: readonly T[]): T => xs[rng.int(xs.length)]!;
   if (s.declaredRank === null) {
     const ranks = [...groups.keys()];
     if (level === 'easy') {
-      const r = pickRandom(ranks);
-      const cards = groups.get(r)!.slice(0, s.maxPlay);
-      const take = 1 + rng.int(cards.length);
-      return { t: 'play', cards: cards.slice(0, take), rank: r };
+      const r = some(ranks);
+      return { t: 'play', cards: groups.get(r)!.slice(0, 1 + rng.int(Math.min(s.maxPlay, groups.get(r)!.length))), rank: r };
     }
-
-    // Normal & Hard: choose the largest group.
-    const sortedRanks = ranks.slice().sort((a, b) => {
-      const diff = groups.get(b)!.length - groups.get(a)!.length;
-      if (diff !== 0) return diff;
-      return rng.next() - 0.5;
-    });
-    const bestRank = sortedRanks[0]!;
-    const real = groups.get(bestRank)!.slice(0, s.maxPlay);
-    return { t: 'play', cards: real, rank: bestRank };
+    const most = Math.max(...ranks.map((r) => groups.get(r)!.length));
+    const r = some(ranks.filter((k) => groups.get(k)!.length === most));
+    return { t: 'play', cards: groups.get(r)!.slice(0, s.maxPlay), rank: r };
   }
-
-  // 3. Following an existing declared rank.
   const rank = s.declaredRank;
-  const real = groups.get(rank) ?? [];
-
+  const real = (groups.get(rank) ?? []).slice(0, s.maxPlay);
   if (level === 'easy') {
-    if (real.length > 0) {
-      const maxK = Math.min(s.maxPlay, real.length);
-      const k = 1 + rng.int(maxK);
-      return { t: 'play', cards: real.slice(0, k), rank };
-    }
-    // No matching cards: mostly bluffs with 1 random card, occasionally passes.
-    if (s.pile.length > 8 && rng.next() < 0.4) return { t: 'pass' };
-    return { t: 'play', cards: [pickRandom(hand)], rank };
+    if (real.length > 0) return { t: 'play', cards: real.slice(0, 1 + rng.int(real.length)), rank };
+    return rng.next() < 0.45 ? { t: 'pass' } : { t: 'play', cards: [some(hand)], rank };
   }
-
-  if (level === 'normal') {
-    if (real.length > 0) {
-      const maxReal = real.slice(0, s.maxPlay);
-      // Mix 1 fake card with real ones occasionally when pile is small and holding a singleton.
-      if (maxReal.length < s.maxPlay && s.pile.length <= 5 && hand.length >= 4 && rng.next() < 0.3) {
-        const fake = hand.find((c) => c[0] !== rank);
-        if (fake) return { t: 'play', cards: [...maxReal, fake], rank };
-      }
-      return { t: 'play', cards: maxReal, rank };
-    }
-    // No matching cards: bluff 1 card if pile is small, else pass.
-    if (s.pile.length <= 3 && hand.length >= 2 && rng.next() < 0.4) {
-      return { t: 'play', cards: [pickRandom(hand)], rank };
-    }
-    return { t: 'pass' };
-  }
-
-  // Hard bot:
-  // Play matching cards truthfully (zero bluff risk when we already hold the rank).
+  const loose = hand.filter((c) => c[0] !== rank).sort((a, b) => groups.get(a[0]!)!.length - groups.get(b[0]!)!.length)[0];
   if (real.length > 0) {
-    return { t: 'play', cards: real.slice(0, s.maxPlay), rank };
+    if (loose && real.length < 3 && s.pile.length <= 6 && hand.length > real.length + 1 && rng.next() < 0.3) return { t: 'play', cards: [...real, loose], rank };
+    return { t: 'play', cards: real, rank };
   }
-
-  // No matching cards: dump 1 unwanted singleton as a bluff when pile is small-to-medium (<= 6 cards),
-  // or take a shot at winning with our final card when the pile is tiny (<= 3 cards).
-  if ((s.pile.length <= 6 && hand.length >= 2 && rng.next() < 0.85) || (hand.length === 1 && s.pile.length <= 3)) {
-    const singletonRank = [...groups.keys()].find((r) => groups.get(r)!.length === 1);
-    const dumpCard = singletonRank ? groups.get(singletonRank)![0]! : pickRandom(hand);
-    return { t: 'play', cards: [dumpCard], rank };
-  }
-
+  if (loose && s.pile.length <= 7 && rng.next() < 0.5) return { t: 'play', cards: [loose], rank };
   return { t: 'pass' };
 }

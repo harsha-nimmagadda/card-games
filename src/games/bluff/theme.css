@@ -1,0 +1,121 @@
+/* Bluff "Tall Story": an interview room at night. Everything scoped to this game. */
+html[data-game="bluff"] {
+  --bg: #1d2125;
+  --bg-2: #262b30;
+  --panel: #2b3137;
+  --panel-2: #383f46;
+  --input-bg: #14171a;
+  --border: #cfae74;
+  --border-soft: rgba(207, 174, 116, .16);
+  --text: #ece5d3;
+  --dim: #b8b1a1;
+  --accent: #ffe2a3;
+  --accent-ink: #1d2125;
+  --danger: #ffb0a3;
+  --warn: #ffe2a3;
+  --ts-title: 'Rubik Dirt', Impact, sans-serif;
+  --font: 'Courier Prime', 'Courier New', monospace;
+  --font-display: 'Rubik Dirt', Impact, sans-serif;
+  --radius: 0px;
+  background-color: #1d2125;
+}
+html[data-game="bluff"] body {
+  background: #1d2125;
+}
+html[data-game="bluff"] :is(.modal-title, .mbar-title h2) { font-family: var(--ts-title); font-weight: 400; letter-spacing: 0; color: #ffe2a3; }
+html[data-game="bluff"] .mbar-title h2 { font-size: 1.3rem; line-height: 1.15; }
+html[data-game="bluff"] .modal-title { font-size: 1.7rem; }
+html[data-game="bluff"] .mbar-status.my-turn { color: var(--accent); }
+
+html[data-game="bluff"] :is(.btn, .icon-btn, .modal-close) { background: var(--panel-2); border: 1.5px solid rgba(207, 174, 116, .28); border-radius: 0; box-shadow: none; }
+html[data-game="bluff"] .btn { font-weight: 600; }
+html[data-game="bluff"] :is(.btn, .icon-btn):hover:not(:disabled) { border-color: var(--accent); background: #4a525a; }
+html[data-game="bluff"] .btn.primary { background: #cfae74; border-color: #cfae74; color: var(--accent-ink); font-weight: 700; }
+html[data-game="bluff"] .btn.primary:hover:not(:disabled) { background: #ffe2a3; }
+html[data-game="bluff"] .btn.danger { background: #b3261e; border-color: #b3261e; color: #fff; }
+html[data-game="bluff"] .btn.danger:hover:not(:disabled) { background: #c93a31; border-color: #fff; }
+html[data-game="bluff"] .modal { background: #1d2125; border: 2px solid #ece5d3; border-radius: 0; box-shadow: 0 24px 60px rgba(0, 0, 0, .5); }
+html[data-game="bluff"] :is(.name-input, .code-input, .seat-name, .seat-kind, .tiny-select, .chat-input) { border-color: rgba(207, 174, 116, .35); border-radius: 0; }
+html[data-game="bluff"] .seg { border-color: rgba(207, 174, 116, .26); border-radius: 0; }
+html[data-game="bluff"] .seg.on { background: rgba(255, 226, 163, .15); border-color: var(--accent); color: #fff0cd; }
+html[data-game="bluff"] .switch { border-color: rgba(207, 174, 116, .4); }
+html[data-game="bluff"] .tag.ok { background: rgba(31, 107, 69, .5); color: #b8ecd9; }
+html[data-game="bluff"] :is(.toast, .chat.in-game) { background: #262b30; }
+
+/* The seats already show every name, chip count and turn. */
+html[data-game="bluff"] .match .strip { display: none; }
+html[data-game="bluff"] .turn-banner {
+  border: 5px solid #b3261e; background: #f8f4e8; color: #b3261e; border-radius: 0; font-family: var(--ts-title); font-weight: 400; font-size: clamp(1.9rem, 8vw, 2.8rem); padding: 2px 18px; box-shadow: 0 8px 24px rgba(0, 0, 0, .5);
+}
+html[data-game="bluff"] .curtain { background: radial-gradient(ellipse at 50% 38%, #6b5f45, #262b30 45%, #14171a); }
+html[data-game="bluff"] .curtain-card { background: #262b30; border: 3px solid #ece5d3; border-radius: 0; }
+
+/* ---- action bar ---- */
+html[data-game="bluff"] .card-bar { background: #14171a; }
+html[data-game="bluff"] .card-bar .btn { min-height: 48px; min-width: 0; padding: 4px 6px; font-size: 1rem; line-height: 1.1; overflow-wrap: anywhere; }
+@media not all and (orientation: landscape) and (max-height: 520px) {
+  /* Fixed height: the table must not jump when the buttons come and go. */
+  html[data-game="bluff"] .card-bar { height: calc(68px + env(safe-area-inset-bottom)); justify-content: center; }
+  html[data-game="bluff"] .ts-many .card-bar { height: calc(122px + env(safe-area-inset-bottom)); }
+  html[data-game="bluff"] .ts-many .card-bar-row:has(.btn:nth-child(4)) { grid-auto-flow: row; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  html[data-game="bluff"] .card-bar-row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); width: 100%; max-width: 480px; margin: 0 auto; gap: 8px; }
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  html[data-game="bluff"] .match { grid-template-columns: minmax(0, 1fr); }
+  html[data-game="bluff"] .turn-banner { left: calc(50% - 72px); font-size: 1.9rem; }
+  html[data-game="bluff"] :is(.card-bar, .card-bar.many) { width: 144px; }
+  html[data-game="bluff"] .card-bar-row { display: flex !important; }
+}
+
+/* ---- tips ---- */
+html[data-game="bluff"] .ts-tips {
+  position: absolute; top: 0; right: 4px; width: 26px; height: 26px; border-radius: 50%;
+  border: 1.5px solid #ece5d3; background: #14171a; color: var(--accent); font-weight: 700; font-size: 15px; line-height: 1; padding: 0;
+}
+html[data-game="bluff"] .ts-tips::after { content: ''; position: absolute; inset: -9px; }
+html[data-game="bluff"] .coach {
+  position: absolute; z-index: 4; left: 14px; right: 14px; bottom: 14px; margin: 0 auto; max-width: 410px; padding: 14px 18px;
+  background: #262b30; border: 2px solid #ece5d3; border-radius: 0;
+}
+html[data-game="bluff"] .coach-step { margin: 0; font: 700 1.15rem/1.2 var(--font); color: #ffe2a3; }
+html[data-game="bluff"] .coach-text { margin: 6px 0 12px; line-height: 1.4; }
+html[data-game="bluff"] .coach-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+html[data-game="bluff"] .coach-dots { color: var(--accent); font-size: .8rem; }
+
+html[data-game="bluff"] .menu { max-width: none; }
+
+/* ---- title art ---- */
+html[data-game="bluff"] .ts-hero { width: 100%; max-width: 460px; margin: 0 auto; }
+html[data-game="bluff"] .ts-hero svg { display: block; width: 100%; height: auto; }
+html[data-game="bluff"] .ts-hero .title { font-family: var(--ts-title); }
+html[data-game="bluff"] .ts-hero .small { font-family: var(--font); font-weight: 700; }
+html[data-game="bluff"] .ts-hero .stamp { transform-origin: 318px 74px; animation: ts-slam .22s .8s cubic-bezier(.5, 0, 1, .6) 1 backwards; }
+html[data-game="bluff"] .ts-hero .shade, html[data-game="bluff"] .ts-hero .light { transform-origin: 200px 0; animation: ts-swing 1.6s ease-in-out 1; }
+@keyframes ts-slam { from { transform: scale(2.4); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes ts-swing { 0% { transform: rotate(5deg); } 45% { transform: rotate(-3deg); } 75% { transform: rotate(1.5deg); } to { transform: none; } }
+@media (orientation: landscape) and (max-height: 520px) { html[data-game="bluff"] .ts-hero { max-width: 320px; } }
+
+/* ---- the lamp and the time bar over the table ---- */
+html[data-game="bluff"] .ts-lamp { position: absolute; inset: 24px 0 0; pointer-events: none; opacity: 0; background: radial-gradient(ellipse 60% 55% at 50% 42%, rgba(255, 226, 163, .17), transparent 70%); transition: opacity .3s; }
+html[data-game="bluff"] .ts-lamp.on { opacity: 1; animation: ts-sway 2.6s ease-in-out infinite; }
+@keyframes ts-sway { 0%, 100% { transform: translateX(-5%); } 50% { transform: translateX(5%); } }
+html[data-game="bluff"] .ts-fuse { position: absolute; height: 7px; pointer-events: none; background: rgba(35, 33, 31, .2); }
+html[data-game="bluff"] .ts-fuse[hidden] { display: none; }
+html[data-game="bluff"] .ts-fuse i { display: block; height: 100%; background: #b3261e; transform-origin: left; }
+@keyframes ts-burn { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) {
+  html[data-game="bluff"] .ts-hero :is(.stamp, .shade, .light) { animation: none; }
+  html[data-game="bluff"] .ts-lamp.on { animation: none; }
+}
+
+/* ---- results ---- */
+html[data-game="bluff"] .ts-res { display: flex; flex-direction: column; gap: 14px; margin-top: 12px; }
+html[data-game="bluff"] .ts-res table { width: 100%; border-collapse: collapse; background: #ece5d3; color: #23211f; }
+html[data-game="bluff"] .ts-res :is(td, th) { padding: 6px 3px; text-align: center; border-bottom: 1px solid rgba(47, 72, 88, .25); font-size: .9rem; line-height: 1.15; }
+html[data-game="bluff"] .ts-res th { font-size: .8rem; color: #5d574c; }
+html[data-game="bluff"] .ts-res :is(td, th):nth-child(2) { text-align: left; width: 46%; overflow-wrap: break-word; }
+html[data-game="bluff"] .ts-res td:first-child { font-weight: 700; }
+html[data-game="bluff"] .ts-res .who { display: block; border-left: 5px solid; padding-left: 6px; font-weight: 700; }
+html[data-game="bluff"] .ts-res tr.me { background: #f7d98f; }
+html[data-game="bluff"] .ts-facts p { margin: 0 0 6px; line-height: 1.35; }
+html[data-game="bluff"] .ts-facts b { display: block; color: #ffe2a3; }
