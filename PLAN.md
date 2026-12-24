@@ -105,11 +105,13 @@ start and results screens), ready to split out later. Claude only, one game at a
 - **Step 1, review and directions: approved** (24 Dec 2026). Directions, families, order and per-game "Fix first" lists are in
   `docs/art-direction.html`.
 - **Shared fixes: done.** See "Shared pieces" below.
-- **Next: Texas Hold'em**, then Teen Patti, Blackjack, Indian Rummy, Least Count, Hearts, Spades, Bluff, Crazy Eights, Go Fish, Solitaire.
+- **Texas Hold'em "Neon River": done.** Notes under "Texas Hold'em" below.
+- **Indian Rummy "Sleeper Class Rummy": done** (24 Dec 2026). Notes under "Indian Rummy" below.
+- **Next: Teen Patti**, then Blackjack, Least Count, Hearts, Spades, Bluff, Crazy Eights, Go Fish, Solitaire.
 
 Approved rule decisions, to be done in each game's own pass:
 - Teen Patti: a seen player may not demand a Show against a blind player.
-- Indian Rummy: drop only before drawing; no discarding the card just taken from the open pile; a discarded joker cannot be picked up.
+- Indian Rummy: drop only before drawing; no discarding the card just taken from the open pile; a discarded joker cannot be picked up (done).
 - Least Count: default knock-out at 100 points, 200 stays in the settings.
 - Online: 60 s turn limit, on by default, host can switch it off (done).
 
@@ -128,3 +130,24 @@ Approved rule decisions, to be done in each game's own pass:
   Games still need their own short layout where the player's plate meets the piles (Rummy, Crazy Eights, Bluff, Go Fish, Teen Patti,
   Hold'em with six players).
 - `MatchRunner.setPaused()`: the game clock stops while the hand-off screen is up. `turnLimitMs`: a bot finishes an idle player's turn.
+- `src/kits/chips.ts` (Hold'em, Teen Patti, Blackjack): `drawChipPiles` (cached bitmaps, colours from the game) and `ChipFlights`
+  (stacks sliding between named places, looked up while drawing). `src/ui/coach.ts`: first-open tips, unstyled, dressed by each theme.
+- `lingerMs` together with an outcome delays the results dialog, so the last showdown can be read first.
+
+### Texas Hold'em
+
+- Files: `layout.ts` (pure, tested at nine sizes with 2-6 players for overlaps), `art.ts`, `ui.ts`, `hero.ts`, `results.ts`, `sounds.ts`, `theme.css`.
+- The player strip is hidden in the match: the seats already show name, stack, turn and last action.
+- Rules: calling a short big blind still costs the full big blind; no raise when every rival is all-in; once betting is over the live
+  hands are face up and the board is dealt street by street (`runout`, driven by `tick`; skipped when all seats are bots).
+- `stats` (chip history, biggest pot, best hand shown) is only in the view when the match is over.
+- Hard bot: samples likely hands from public actions, scores fold/call/raise sizes in chips. About 67% against Normal, 88% against Easy
+  (was 47%). Strength tests are seeded (`duel`), so they cannot fail at random.
+
+### Indian Rummy
+
+- `hand.ts` reads a hand for the player (why a group does not count, what a declaration still needs, points at risk, the card to finish
+  with), `layout.ts` places table and hand (tall, side and wide shapes, drag targets), both pure and tested.
+- The window is a DOM layer behind the canvas, moved by CSS only; the static layer leaves a hole for it.
+- Extra details of the approved rules: the joker lock is lifted for the card turned up by the deal and when no other card can be drawn;
+  the twin of a card just taken cannot be thrown either (two packs).

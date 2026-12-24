@@ -1,0 +1,145 @@
+/* Texas Hold'em "Neon River": a roadside card room at midnight. Everything scoped to this game. */
+html[data-game="texas-holdem"] {
+  --bg: #141a26;
+  --bg-2: #1b2333;
+  --panel: #1d2536;
+  --panel-2: #29344a;
+  --input-bg: #10151f;
+  --border: #6e3a36;
+  --border-soft: rgba(243, 228, 196, .16);
+  --text: #f3e4c4;
+  --dim: #a9b6c4;
+  --accent: #ff7a5c;
+  --accent-ink: #1d0d09;
+  --danger: #ff9a8f;
+  --warn: #ffc56b;
+  --nr-amber: #ffc56b;
+  --nr-sign: 'Yellowtail', 'Brush Script MT', cursive;
+  --font: 'Barlow Condensed', 'Arial Narrow', 'Roboto Condensed', sans-serif;
+  --font-display: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+  --radius: 8px;
+  background-color: #141a26;
+}
+html[data-game="texas-holdem"] body {
+  background: repeating-linear-gradient(0deg, rgba(255, 255, 255, .025) 0 1px, transparent 1px 18px) #141a26;
+  font-size: 18px;
+}
+html[data-game="texas-holdem"] :is(.modal-title, .mbar-title h2) {
+  font-family: var(--nr-sign);
+  font-weight: 400;
+  letter-spacing: 0;
+  color: #ffd9c9;
+  text-shadow: 0 0 2px #ff7a5c, 0 0 12px rgba(255, 122, 92, .75);
+}
+html[data-game="texas-holdem"] .mbar-title h2 { font-size: 1.45rem; line-height: 1.2; padding-left: 2px; }
+html[data-game="texas-holdem"] .modal-title { font-size: 1.9rem; }
+html[data-game="texas-holdem"] .mbar-status { font-size: 1rem; }
+html[data-game="texas-holdem"] .mbar-status.my-turn { color: var(--accent); }
+
+html[data-game="texas-holdem"] :is(.btn, .icon-btn, .modal-close) {
+  background: var(--panel-2);
+  border: 1px solid rgba(243, 228, 196, .3);
+  border-radius: 6px;
+  box-shadow: none;
+}
+html[data-game="texas-holdem"] .btn { font-size: 1.1rem; font-weight: 600; }
+html[data-game="texas-holdem"] :is(.btn, .icon-btn):hover:not(:disabled) { border-color: var(--accent); background: #34415b; }
+html[data-game="texas-holdem"] .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 700; }
+html[data-game="texas-holdem"] .btn.primary:hover:not(:disabled) { background: #ff957c; }
+html[data-game="texas-holdem"] .btn.danger { color: var(--danger); border-color: rgba(255, 122, 92, .6); }
+html[data-game="texas-holdem"] .big-sub { font-size: .9rem; opacity: .9; }
+html[data-game="texas-holdem"] :is(.panel, .slot, .chat, .modal) { border-radius: 8px; }
+html[data-game="texas-holdem"] .modal { background: #1b2333; border: 2px solid #8a3a30; box-shadow: 0 0 34px rgba(255, 122, 92, .22), 0 24px 60px rgba(0, 0, 0, .6); }
+html[data-game="texas-holdem"] :is(.name-input, .code-input, .seat-name, .seat-kind, .tiny-select, .chat-input) { border-color: rgba(243, 228, 196, .35); border-radius: 6px; }
+html[data-game="texas-holdem"] .seg { border-color: rgba(243, 228, 196, .28); border-radius: 6px; }
+html[data-game="texas-holdem"] .seg.on { background: rgba(255, 122, 92, .16); border-color: var(--accent); color: #ffd9c9; }
+html[data-game="texas-holdem"] :is(.field-label, .sub) { font-size: .92rem; letter-spacing: .05em; }
+html[data-game="texas-holdem"] :is(.seg-sub, .toggle-text small, .summary, .help, .tag) { font-size: .92rem; }
+html[data-game="texas-holdem"] .seg-main { font-size: 1.05rem; }
+html[data-game="texas-holdem"] .switch { border-color: rgba(243, 228, 196, .4); }
+html[data-game="texas-holdem"] .tag.ok { background: rgba(255, 197, 107, .16); color: var(--nr-amber); }
+html[data-game="texas-holdem"] :is(.toast, .chat.in-game) { background: #1b2333; }
+
+/* The table already shows every name, stack and turn, so the strip above it would only repeat them. */
+html[data-game="texas-holdem"] .match .strip { display: none; }
+
+html[data-game="texas-holdem"] .turn-banner {
+  top: 50%;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: #ffd9c9;
+  font-family: var(--nr-sign);
+  font-weight: 400;
+  font-size: clamp(2.3rem, 11vw, 3.6rem);
+  padding: 4px 26px 10px;
+  text-shadow: 0 0 2px #ff7a5c, 0 0 14px #ff7a5c, 0 2px 0 #141a26, 0 0 26px #141a26;
+}
+html[data-game="texas-holdem"] .curtain { background: radial-gradient(ellipse at 50% 30%, #2a3650, #141a26 70%); }
+html[data-game="texas-holdem"] .curtain-card { border: 3px solid var(--accent); border-radius: 14px; box-shadow: 0 0 40px rgba(255, 122, 92, .35), inset 0 0 22px rgba(255, 122, 92, .14); }
+html[data-game="texas-holdem"] .curtain-big { font-weight: 600; }
+
+/* ---- action bar ---- */
+html[data-game="texas-holdem"] .card-bar { background: #10151f; border-top: 2px solid #5b2320; }
+html[data-game="texas-holdem"] .card-bar .btn { min-height: 46px; min-width: 0; font-size: 1.15rem; padding: 4px 8px; }
+html[data-game="texas-holdem"] .card-bar-value { min-width: 62px; color: var(--dim); font-weight: 500; font-size: 1rem; }
+html[data-game="texas-holdem"] .card-bar-slider input[type=range] { max-width: 420px; min-height: 30px; }
+html[data-game="texas-holdem"] .card-bar .btn[title="R"] { border-color: var(--nr-amber); color: var(--nr-amber); }
+@media not all and (orientation: landscape) and (max-height: 520px) {
+  /* Fixed height: the table must not jump when the buttons come and go. */
+  html[data-game="texas-holdem"] .card-bar { height: calc(152px + env(safe-area-inset-bottom)); justify-content: flex-end; }
+  html[data-game="texas-holdem"] .card-bar-row { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); width: 100%; max-width: 460px; margin: 0 auto; gap: 6px; }
+  html[data-game="texas-holdem"] .card-bar-row .btn { grid-column: span 6; }
+  html[data-game="texas-holdem"] .card-bar-row:has(.btn:nth-child(2)) .btn { grid-column: span 3; }
+  html[data-game="texas-holdem"] .can-fold .card-bar-row:has(.btn:nth-child(3)) .btn { grid-column: span 2; }
+  html[data-game="texas-holdem"] .many .btn:nth-last-child(-n+3), html[data-game="texas-holdem"] .has-slider .btn:nth-last-child(-n+3) { grid-column: span 2 !important; min-height: 36px; font-size: 1.05rem; }
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  html[data-game="texas-holdem"] .match { grid-template-columns: minmax(0, 1fr); }
+  html[data-game="texas-holdem"] .turn-banner { top: 68%; left: calc(50% - 86px); font-size: 2.2rem; }
+  html[data-game="texas-holdem"] .card-bar { width: 172px; border-top: 0; border-left: 2px solid #5b2320; }
+  html[data-game="texas-holdem"] .card-bar .btn { min-height: 42px; }
+  html[data-game="texas-holdem"] .has-slider .card-bar-row { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  html[data-game="texas-holdem"] .has-slider .btn { grid-column: span 6; }
+  html[data-game="texas-holdem"] .has-slider .btn:nth-last-child(-n+3) { grid-column: span 2; padding: 4px 2px; font-size: 1rem; }
+}
+
+/* ---- tips ---- */
+html[data-game="texas-holdem"] .nr-tips {
+  position: absolute; top: 0; right: 4px; width: 26px; height: 26px; border-radius: 50%;
+  border: 1px solid rgba(243, 228, 196, .4); background: var(--panel); color: var(--text); font-weight: 700; font-size: 15px; line-height: 1; padding: 0;
+}
+html[data-game="texas-holdem"] .nr-tips::after { content: ''; position: absolute; inset: -9px; }
+html[data-game="texas-holdem"] .coach {
+  position: absolute; z-index: 4; left: 12px; right: 12px; bottom: 12px; margin: 0 auto; max-width: 400px; padding: 14px 16px;
+  background: #1b2333; border: 3px solid var(--accent); border-radius: 12px; box-shadow: 0 0 28px rgba(255, 122, 92, .35), 0 12px 30px rgba(0, 0, 0, .6);
+}
+html[data-game="texas-holdem"] .coach-step { margin: 0; font: 400 1.7rem/1.1 var(--nr-sign); color: #ffd9c9; }
+html[data-game="texas-holdem"] .coach-text { margin: 6px 0 12px; font-size: 1.05rem; line-height: 1.35; }
+html[data-game="texas-holdem"] .coach-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+html[data-game="texas-holdem"] .coach-dots { color: var(--accent); font-size: .8rem; }
+
+/* ---- title sign ---- */
+html[data-game="texas-holdem"] .nr-hero { width: 100%; max-width: 460px; margin: 0 auto; }
+html[data-game="texas-holdem"] .nr-hero svg { display: block; width: 100%; height: auto; }
+html[data-game="texas-holdem"] .nr-hero .sign { font-family: var(--nr-sign); font-weight: 400; }
+html[data-game="texas-holdem"] .nr-hero .small { font-family: var(--font); font-weight: 600; letter-spacing: .24em; }
+html[data-game="texas-holdem"] .nr-hero .lit { animation: nr-on 1.3s linear 1; }
+@keyframes nr-on { 0% { opacity: .25; } 18% { opacity: .9; } 26% { opacity: .35; } 52% { opacity: 1; } 60% { opacity: .55; } 72%, 100% { opacity: 1; } }
+@media (orientation: landscape) and (max-height: 520px) { html[data-game="texas-holdem"] .nr-hero { max-width: 330px; } }
+
+/* ---- results ---- */
+html[data-game="texas-holdem"] .nr-res { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+html[data-game="texas-holdem"] .nr-res h4 { margin: 0 0 4px; font-size: 1rem; font-weight: 600; color: var(--dim); }
+html[data-game="texas-holdem"] .nr-graph { width: 100%; height: auto; display: block; background: #123e46; border-radius: 6px; }
+html[data-game="texas-holdem"] .nr-graph text { font-family: var(--font); font-weight: 600; font-size: 13px; }
+html[data-game="texas-holdem"] .nr-stand { list-style: none; margin: 0; padding: 0; }
+html[data-game="texas-holdem"] .nr-stand li { display: flex; align-items: center; gap: 8px; padding: 5px 2px; border-top: 1px solid var(--border-soft); }
+html[data-game="texas-holdem"] .nr-stand li:first-child { border-top: 0; }
+html[data-game="texas-holdem"] .nr-stand .who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+html[data-game="texas-holdem"] .nr-stand .key { width: 26px; height: 10px; flex: none; }
+html[data-game="texas-holdem"] .nr-stand b { color: var(--nr-amber); font-variant-numeric: tabular-nums; }
+html[data-game="texas-holdem"] .nr-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+html[data-game="texas-holdem"] .nr-facts p { margin: 0; line-height: 1.3; }
+html[data-game="texas-holdem"] .nr-facts .big { font-size: 1.35rem; font-weight: 700; color: var(--nr-amber); }
+html[data-game="texas-holdem"] .nr-cards { display: flex; gap: 4px; margin-top: 6px; }

@@ -936,7 +936,7 @@ export function summary(v: IRView): ViewSummary {
 
   if (v.phase === 'over') {
     const winners = v.winnerSeats ?? [];
-    return { toAct: [], scores, status, outcome: { winners, text: matchEndText(v, winners) } };
+    return { toAct: [], scores, status, outcome: { winners, text: matchEndText(v, winners) }, lingerMs: 3600 }; // the last hands first
   }
 
   // Anyone may start the next deal, also a player who is out and only watching.

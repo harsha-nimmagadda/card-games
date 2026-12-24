@@ -59,7 +59,19 @@ export interface HandResult {
   winners: Seat[];
 }
 
+/** Shown on the results screen. Only pots that were won and hands that were shown, so nothing hidden leaks. */
+export interface MatchStats {
+  /** Stacks at the start and after every finished hand. */
+  history: number[][];
+  biggestPot: { amount: number; seat: Seat; hand: number; handName: string } | null;
+  bestHand: { seat: Seat; name: string; cards: Card[]; hand: number; score: number } | null;
+}
+
 export interface THState {
+  stats: MatchStats;
+  /** Everyone left is all-in: hands are face up and the rest of the board is dealt street by street. */
+  runout: boolean;
+  runoutAt: number;
   names: string[];
   settings: THSettings;
   allBots: boolean;
@@ -103,6 +115,9 @@ export type THAction =
   | { t: 'next' };
 
 export interface THView {
+  /** Null until the match is over. */
+  stats: MatchStats | null;
+  runout: boolean;
   names: string[];
   phase: Phase;
   street: Street;
@@ -135,6 +150,13 @@ export interface THView {
 }
 
 const HAND_OVER_MS = 5000;
+/** Showdowns stay up long enough to read every pot (the table shows them one after the other). */
+const SHOWDOWN_MS = 4500;
+const PER_POT_MS = 2100;
+/** Pause before the flop, turn, river and result once everyone is all-in. */
+const RUNOUT_MS: Record<Street, number> = { preflop: 1600, flop: 1700, turn: 2200, river: 1300 };
+const MAX_HISTORY = 160;
+const handOverMs = (s: THState): number => (s.handResult?.showdown ? SHOWDOWN_MS + PER_POT_MS * s.handResult.pots.length : HAND_OVER_MS);
 const MAX_HANDS = 30;
 
 function activeSeats(busted: readonly boolean[]): Seat[] {
@@ -213,7 +235,9 @@ export function bettingBounds(s: Pick<THState, 'stacks' | 'bets' | 'acted' | 'hi
   const needed = Math.max(0, s.highBet - bet);
   const toCall = Math.min(stack, needed);
   const maxRaiseTo = bet + stack;
-  const canRaise = !s.acted[seat] && stack > needed;
+  // Raising against players who are all all-in would only be refunded.
+  const rival = s.stacks.some((_, i) => i !== seat && !s.busted[i] && !s.folded[i] && !s.allIn[i]);
+  const canRaise = rival && !s.acted[seat] && stack > needed;
   const fullTarget = s.highBet === 0 ? s.bb : s.highBet + Math.max(s.bb, s.lastRaiseSize);
   const minRaiseTo = canRaise ? Math.min(maxRaiseTo, fullTarget) : maxRaiseTo;
   return { toCall, canRaise, minRaiseTo, maxRaiseTo };
@@ -237,6 +261,7 @@ function dealHand(
     moves: number;
     turnSeq: number;
     rng: number;
+    stats: MatchStats;
   },
   now: number,
 ): THState {
@@ -286,7 +311,8 @@ function dealHand(
   postBlind(sbSeat, sb, 'SB');
   postBlind(bbSeat, bb, 'BB');
 
-  const highBet = Math.max(bets[sbSeat]!, bets[bbSeat]!);
+  // A big blind who cannot cover it does not make the hand cheaper: the price to call is still the full big blind.
+  const highBet = bb;
   const lastRaiseSize = bb;
 
   // Preflop first to act: in heads-up, SB (dealer); otherwise UTG (left of BB).
@@ -297,6 +323,9 @@ function dealHand(
     names: base.names,
     settings: base.settings,
     allBots: base.allBots,
+    stats: base.stats,
+    runout: false,
+    runoutAt: 0,
     phase: 'play',
     street: 'preflop',
     handNum: base.handNum,
@@ -355,7 +384,10 @@ function findNextToAct(
   // If only 1 player has chips left, they only act if they haven't matched highBet yet.
   if (nonFoldedNonAllIn.length === 1) {
     const sole = nonFoldedNonAllIn[0]!;
-    return bets[sole]! < highBet ? sole : -1;
+    // Only what the others really put in counts (a short blind leaves highBet above every bet).
+    let price = 0;
+    for (let i = 0; i < n; i++) if (i !== sole && !folded[i]) price = Math.max(price, bets[i]!);
+    return bets[sole]! < Math.min(highBet, price) ? sole : -1;
   }
 
   for (let offset = includeStart ? 0 : 1; offset < n + (includeStart ? 0 : 1); offset++) {
@@ -457,6 +489,12 @@ function finishHand(s: THState, now: number): THState {
       allWinners.add(w);
     });
     const bestEval = evals[winners[0]!]!;
+    // Same winners as the pot before: to the players that is one bigger win, not another pot.
+    const prev = potWins[potWins.length - 1];
+    if (prev && prev.winners.length === winners.length && winners.every((x) => prev.winners.includes(x))) {
+      prev.amount += pot.amount;
+      continue;
+    }
     potWins.push({
       amount: pot.amount,
       winners,
@@ -465,15 +503,15 @@ function finishHand(s: THState, now: number): THState {
     });
   }
 
-  const mainPot = potWins[0]!;
+  const mainPot = potWins[0];
   const winningCards = mainPot ? mainPot.winningCards.slice() : [];
   const winners = [...allWinners];
-  const winnerNames = mainPot ? mainPot.winners.map((w) => settled.names[w]).join(' & ') : '';
-  const status = mainPot
-    ? mainPot.winners.length > 1
-      ? `${winnerNames} split ${mainPot.amount} (${mainPot.handName})`
-      : `${winnerNames} wins ${mainPot.amount} with ${mainPot.handName}`
-    : settled.status;
+  const status = potWins.length ? shorten(describePots(potWins, settled.names)) : settled.status;
+  let best = settled.stats.bestHand;
+  for (const seat of live) {
+    const ev = evals[seat]!;
+    if (!best || ev.score > best.score) best = { seat, name: ev.name, cards: ev.cards.slice(), hand: settled.handNum, score: ev.score };
+  }
 
   const handResult: HandResult = {
     showdown: true,
@@ -486,6 +524,7 @@ function finishHand(s: THState, now: number): THState {
   return finalizeHandState(
     {
       ...settled,
+      stats: { ...settled.stats, bestHand: best },
       deck,
       community,
       stacks,
@@ -499,16 +538,50 @@ function finishHand(s: THState, now: number): THState {
   );
 }
 
+const shorten = (t: string): string => (t.length > 160 ? `${t.slice(0, 159)}…` : t);
+
+/** "Ana wins 300 with Flush, Ace high · side pot: Ben wins 80 with Pair of Tens" */
+export function describePots(pots: readonly PotWin[], names: readonly string[]): string {
+  return pots
+    .map((p, i) => {
+      const who = p.winners.map((w) => names[w]).join(' & ');
+      const label = i === 0 ? '' : pots.length > 2 ? `side pot ${i}: ` : 'side pot: ';
+      return `${label}${who} ${p.winners.length > 1 ? 'split' : 'wins'} ${p.amount} with ${p.handName}`;
+    })
+    .join(' · ');
+}
+
+function withHandStats(s: THState): MatchStats {
+  let history = [...s.stats.history, s.stacks.slice()];
+  // Very long matches: thin out the older half, always keeping the start and the latest hand.
+  if (history.length > MAX_HISTORY) history = history.filter((_, i) => i === 0 || i % 2 === 0 || i === history.length - 1);
+  let biggestPot = s.stats.biggestPot;
+  const pots = s.handResult?.pots ?? [];
+  const total = pots.reduce((a, p) => a + p.amount, 0);
+  if (pots[0] && total > (biggestPot?.amount ?? 0)) {
+    biggestPot = { amount: total, seat: pots[0].winners[0]!, hand: s.handNum, handName: pots[0].handName };
+  }
+  return { ...s.stats, history, biggestPot };
+}
+
 function finalizeHandState(s: THState, now: number): THState {
   const playersWithChips = s.stacks.filter((st) => st > 0).length;
   const reachedMaxHands = s.settings.matchLength === '30hands' && s.handNum >= MAX_HANDS;
   const matchOver = playersWithChips <= 1 || reachedMaxHands;
   return {
     ...s,
+    stats: withHandStats(s),
+    runout: false,
     phase: matchOver ? 'over' : 'handOver',
     handOverAt: now,
     turnSeq: s.turnSeq + 1,
   };
+}
+
+function dealStreet(s: THState): { street: Street; deck: Card[]; community: Card[] } {
+  const street: Street = s.street === 'preflop' ? 'flop' : s.street === 'flop' ? 'turn' : 'river';
+  const [drawn, deck] = draw(s.deck, street === 'flop' ? 3 : 1);
+  return { street, deck, community: [...s.community, ...drawn] };
 }
 
 function settleAfterStreet(s: THState, now: number): THState {
@@ -521,13 +594,20 @@ function settleAfterStreet(s: THState, now: number): THState {
   const n = s.names.length;
   const nonAllIn = s.folded.filter((f, i) => !f && !s.allIn[i]).length;
   if (nonAllIn < 2) {
-    return finishHand(s, now);
+    if (s.allBots) return finishHand(s, now); // nobody is watching
+    return {
+      ...refundUncalledOnStreet(s),
+      runout: true,
+      runoutAt: now,
+      bets: new Array<number>(n).fill(0),
+      highBet: 0,
+      turn: -1,
+      turnSeq: s.turnSeq + 1,
+      status: 'All in! Dealing the board',
+    };
   }
 
-  const nextStreet: Street = s.street === 'preflop' ? 'flop' : s.street === 'flop' ? 'turn' : 'river';
-  const dealCount = nextStreet === 'flop' ? 3 : 1;
-  const [drawn, rest] = draw(s.deck, dealCount);
-  const community = [...s.community, ...drawn];
+  const { street: nextStreet, deck: rest, community } = dealStreet(s);
   const bets = new Array<number>(n).fill(0);
   const acted = new Array<boolean>(n).fill(false);
   const lastAction = s.lastAction.map((_a, i) => (s.busted[i] ? 'Out' : s.folded[i] ? 'Fold' : s.allIn[i] ? 'All-in' : null));
@@ -566,6 +646,7 @@ export function init(players: PlayerInfo[], st: THSettings, seed: number, now: n
       dealer,
       moves: 0,
       turnSeq: 0,
+      stats: { history: [players.map(() => settings.startingStack)], biggestPot: null, bestHand: null },
       rng: rng.state(),
     },
     now,
@@ -586,6 +667,7 @@ export function startNextHand(s: THState, now: number): THState {
       moves: s.moves + 1,
       turnSeq: s.turnSeq,
       rng: s.rng,
+      stats: s.stats,
     },
     now,
   );
@@ -728,8 +810,14 @@ export function apply(s: THState, seat: Seat, a: THAction, now: number): THState
 
 export function tick(s: THState, now: number): THState | null {
   if (s.phase === 'handOver') {
-    if (now - s.handOverAt >= HAND_OVER_MS) return startNextHand(s, now);
+    if (now - s.handOverAt >= handOverMs(s)) return startNextHand(s, now);
     return null;
+  }
+  if (s.phase === 'play' && s.runout) {
+    if (now - s.runoutAt < RUNOUT_MS[s.street]) return null;
+    if (s.street === 'river') return finishHand(s, now);
+    const next = dealStreet(s);
+    return { ...s, ...next, runoutAt: now, turnSeq: s.turnSeq + 1, status: `All in! ${next.street[0]!.toUpperCase()}${next.street.slice(1)} dealt` };
   }
   if (s.phase === 'play' && s.settings.turnTimer > 0 && s.turn >= 0) {
     if (now - s.turnStartedAt >= s.settings.turnTimer * 1000) {
@@ -745,7 +833,8 @@ export function view(s: THState, seat: Seat | null): THView {
   const holeCards: (Card[] | number)[] = s.holeCards.map((h, i) => {
     if (h.length === 0) return 0;
     if (seat === null || seat === i) return h.slice();
-    if (showShowdown && !s.folded[i]) return h.slice();
+    // All-in with no betting left: every live hand is turned face up, as at a real tournament table.
+    if ((showShowdown || s.runout) && !s.folded[i]) return h.slice();
     return h.length;
   });
 
@@ -755,6 +844,8 @@ export function view(s: THState, seat: Seat | null): THView {
   const bounds = s.phase === 'play' ? bettingBounds(s, s.turn) : { toCall: 0, canRaise: false, minRaiseTo: 0, maxRaiseTo: 0 };
 
   return {
+    stats: s.phase === 'over' ? s.stats : null,
+    runout: s.runout,
     names: s.names.slice(),
     phase: s.phase,
     street: s.street,
@@ -808,6 +899,16 @@ function parseHandResult(x: unknown, n: number): HandResult | null {
   return x as unknown as HandResult;
 }
 
+function parseStats(x: unknown, n: number): boolean {
+  if (!isObj(x) || !Array.isArray(x.history) || x.history.length > MAX_HISTORY + 1) return false;
+  if (!x.history.every((row) => isIntArray(row, n, 0, 1e9))) return false;
+  const b = x.biggestPot;
+  if (b !== null && !(isObj(b) && isInt(b.amount, 0, 1e9) && isInt(b.seat, 0, n - 1) && isInt(b.hand, 1, 1e6) && typeof b.handName === 'string' && b.handName.length <= 80)) return false;
+  const h = x.bestHand;
+  if (h === null) return true;
+  return isObj(h) && isInt(h.seat, 0, n - 1) && isInt(h.hand, 1, 1e6) && isInt(h.score, 0, 1e12) && typeof h.name === 'string' && h.name.length <= 80 && parseCards(h.cards, 5)?.length === 5;
+}
+
 export function parseView(x: unknown): THView | null {
   if (!isObj(x)) return null;
   const {
@@ -844,6 +945,7 @@ export function parseView(x: unknown): THView | null {
 
   if (!Array.isArray(names) || names.length < 2 || names.length > 6) return null;
   const n = names.length;
+  if (typeof x.runout !== 'boolean' || (x.stats !== null && !parseStats(x.stats, n))) return null;
   if (!names.every((s) => typeof s === 'string' && s.length <= 40)) return null;
   if (phase !== 'play' && phase !== 'handOver' && phase !== 'over') return null;
   if (street !== 'preflop' && street !== 'flop' && street !== 'turn' && street !== 'river') return null;
@@ -885,7 +987,7 @@ export function summary(v: THView): ViewSummary {
       winners.length > 1
         ? `${winners.map((w) => v.names[w]).join(' & ')} tie with ${best} chips`
         : `${v.names[winners[0]!]} wins with ${best} chips`;
-    return { toAct: [], scores, status: v.status, outcome: { winners, text } };
+    return { toAct: [], scores, status: v.status, outcome: { winners, text }, lingerMs: v.handResult?.showdown ? 2200 + 2100 * v.handResult.pots.length : 1800 };
   }
   if (v.phase === 'handOver') {
     return { toAct: v.names.map((_, i) => i), scores, status: v.status, outcome: null, quiet: true };
@@ -908,7 +1010,7 @@ export const engine: GameEngine<THState, THAction, THView, THSettings> = {
   summary,
   bot: (s, seat, level, rng, now) => {
     if (s.phase === 'handOver') {
-      if (s.allBots || now - s.handOverAt >= HAND_OVER_MS - 500) return { t: 'next' };
+      if (s.allBots || now - s.handOverAt >= handOverMs(s) - 500) return { t: 'next' };
       return null;
     }
     if (s.phase !== 'play' || s.turn !== seat) return null;

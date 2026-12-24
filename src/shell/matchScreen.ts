@@ -210,7 +210,7 @@ export class MatchScreen {
       this.stageWrap.querySelector('.turn-banner')?.remove();
     }
 
-    if (over && !this.wasOver) this.finish(sum.outcome!);
+    if (over && !this.wasOver) this.finish(sum.outcome!, sum.lingerMs);
     if (!over && this.wasOver) {
       // Rematch started.
       this.results?.close();
@@ -373,12 +373,12 @@ export class MatchScreen {
     );
   }
 
-  private finish(outcome: Outcome): void {
+  private finish(outcome: Outcome, lingerMs = 0): void {
     const { players, localSeats } = this.opts;
     const iWon = outcome.winners.some((s) => localSeats.includes(s));
     const allLocalHumans = localSeats.length === players.filter((p) => p.kind === 'human').length && localSeats.length > 1;
     sfx.play(outcome.winners.length === 0 ? 'turn' : iWon || allLocalHumans ? 'win' : 'lose');
-    this.resultsTimer = setTimeout(() => this.showResults(outcome), 1100);
+    this.resultsTimer = setTimeout(() => this.showResults(outcome), Math.max(1100, lingerMs));
   }
 
   private showResults(outcome: Outcome): void {
